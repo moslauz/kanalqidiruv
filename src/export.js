@@ -1,5 +1,6 @@
-// Google Sheets uchun CSV: har viloyat alohida varaq (IMPORTDATA orqali), "umumiy" — xulosa.
-import { REGIONS, TABS, rname } from "./regions.js";
+// Jadval ma'lumotlari: har viloyat alohida varaq, "umumiy" — xulosa.
+// Qatorlar sonlar bilan quriladi: Google Sheets API'ga to'g'ridan-to'g'ri, CSV (IMPORTDATA) uchun esa matnga aylantiriladi.
+import { TABS, rname } from "./regions.js";
 import { DAY, fmtDate, now } from "./util.js";
 
 export const STATUSES = {
@@ -7,22 +8,14 @@ export const STATUSES = {
 };
 const SOURCES = { qidiruv: "Telegram qidiruvi", tavsiya: "O'xshash kanallar", papka: "Papka (addlist)", heshteg: "Heshteg", zanjir: "Zanjir (boshqa kanalda tilga olingan)", "qo'lda": "Qo'lda qo'shilgan" };
 
-/** CSV katagi. O'nli sonlar vergul bilan (ru va en joylashuvda ham sana bo'lib qolmaydi); boshidagi "=" olib tashlanadi (formula bo'lmasin). */
-function cell(v) {
-  if (v == null) return "";
-  let s = String(v).replace(/^=+/, "").replace(/\r?\n/g, " ");
-  if (/[",\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
-  return s;
-}
-const dec = (n) => (n == null ? "" : String(Math.round(n * 10) / 10).replace(".", ","));
-const pct = (n) => (n == null ? "" : `${Math.round(n)}%`);
-const csv = (rows) => rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+const r1 = (n) => (n == null ? "" : Math.round(n * 10) / 10);
+const txt = (s) => String(s ?? "").replace(/^[=+]+/, "").replace(/\r?\n/g, " "); // formula bo'lib qolmasin
 
-export const HEADER = ["№", "Kanal", "Havola", "Kunlik postlar", "7 kunda postlar", "Oxirgi post", "O'rtacha ko'rishlar", "Faollik (ko'rish/obunachi)",
-  "Obunachilar", "Haftalik o'sish", "Asl manba", "Shubhali (xarom) postlar", "Til", "Admin aloqasi", "Holat", "Qanday topilgan", "Topilgan sana", "Belgi"];
+export const HEADER = ["№", "Kanal", "Havola", "Kunlik postlar", "7 kunda postlar", "Oxirgi post", "O'rtacha ko'rishlar", "Faollik, % (ko'rish/obunachi)",
+  "Obunachilar", "Haftalik o'sish", "Asl manba, %", "Shubhali (xarom) postlar, %", "Til", "Admin aloqasi", "Holat", "Qanday topilgan", "Topilgan sana", "Belgi"];
+export const SUMMARY_HEADER = ["Viloyat", "Ish kanallari", "Faol (kuniga 1+ post)", "Jami kunlik postlar", "Eng faol kanal", "Havola"];
 
-async function growthMap(db, usernames) {
-  if (!usernames.length) return new Map();
+async function growthMap(db) {
   const day = Math.floor(now() / DAY);
   const rows = await db.all("SELECT username, day, subs FROM subs_hist WHERE day BETWEEN ? AND ?", day - 14, day - 7);
   const best = new Map();
@@ -38,48 +31,66 @@ export function channelRow(c, i, old) {
   const flags = [];
   if (c.closed) flags.push("yopiq/o'chirilgan");
   else if (!c.last_post_at || t - c.last_post_at > 30 * DAY) flags.push("o'lik (30 kundan beri post yo'q)");
-  const growth = old && c.subs != null ? c.subs - old.subs : null;
   return [
-    i + 1, c.title || c.username, `https://t.me/${c.username}`, dec(c.ppd), c.posts_7d ?? "", fmtDate(c.last_post_at),
-    c.avg_views ?? "", pct(c.engagement), c.subs ?? "", growth ?? "",
-    c.original == null ? "" : pct(c.original * 100), c.sample ? pct(((c.haram || 0) / Math.max(c.sample, 1)) * 100) : "",
-    c.lang || "", c.admin ? c.admin.replace(/^\+/, "tel +") : "", STATUSES[c.status] || c.status, SOURCES[c.source] || c.source || "",
+    i + 1, txt(c.title || c.username), `https://t.me/${c.username}`, r1(c.ppd), c.posts_7d ?? "", fmtDate(c.last_post_at),
+    c.avg_views ?? "", r1(c.engagement), c.subs ?? "", old && c.subs != null ? c.subs - old.subs : "",
+    c.original == null ? "" : Math.round(c.original * 100), c.sample ? Math.round(((c.haram || 0) / c.sample) * 100) : "",
+    c.lang || "", txt(c.admin ? c.admin.replace(/^\+/, "tel +") : ""), STATUSES[c.status] || c.status, SOURCES[c.source] || c.source || "",
     fmtDate(c.found_at), flags.join(", "),
   ];
 }
 
-/** Bitta viloyat varag'i. */
-export async function regionCsv(db, slug) {
+/** Bitta viloyat varag'i (sarlavha bilan). */
+export async function regionRows(db, slug, growth = null) {
   const list = await db.all("SELECT * FROM channels WHERE is_job=1 AND region=? ORDER BY closed, ppd DESC, avg_views DESC", slug);
-  const g = await growthMap(db, list.map((c) => c.username));
-  return csv([HEADER, ...list.map((c, i) => channelRow(c, i, g.get(c.username)))]);
+  const g = growth || await growthMap(db);
+  return [HEADER, ...list.map((c, i) => channelRow(c, i, g.get(c.username)))];
 }
 
 /** Xulosa varag'i. */
-export async function summaryCsv(db) {
-  const t = now();
-  const per = await db.all(`SELECT region, COUNT(*) AS n, SUM(CASE WHEN ppd>=1 THEN 1 ELSE 0 END) AS active, ROUND(SUM(COALESCE(ppd,0)),1) AS ppd
+export async function summaryRows(db) {
+  const per = await db.all(`SELECT region, COUNT(*) AS n, SUM(CASE WHEN ppd>=1 THEN 1 ELSE 0 END) AS active, SUM(COALESCE(ppd,0)) AS ppd
     FROM channels WHERE is_job=1 AND closed=0 GROUP BY region`);
-  const top = await db.all(`SELECT region, username, title, ppd FROM channels c WHERE is_job=1 AND closed=0 AND ppd=(SELECT MAX(ppd) FROM channels c2 WHERE c2.is_job=1 AND c2.closed=0 AND c2.region=c.region)`);
+  const top = await db.all(`SELECT region, username, title, ppd FROM channels c WHERE is_job=1 AND closed=0
+    AND ppd=(SELECT MAX(ppd) FROM channels c2 WHERE c2.is_job=1 AND c2.closed=0 AND c2.region=c.region)`);
   const by = Object.fromEntries(per.map((r) => [r.region, r]));
   const topBy = {};
   for (const r of top) topBy[r.region] ||= r;
-  const rows = [["Viloyat", "Ish kanallari", "Faol (kuniga 1+ post)", "Jami kunlik postlar", "Eng faol kanal", "Havola"]];
+  const rows = [SUMMARY_HEADER];
   for (const r of TABS) {
     const s = by[r.slug] || {};
     const tp = topBy[r.slug];
-    rows.push([rname(r.slug), s.n || 0, s.active || 0, dec(s.ppd || 0), tp ? `${tp.title || tp.username} (${dec(tp.ppd)}/kun)` : "", tp ? `https://t.me/${tp.username}` : ""]);
+    rows.push([rname(r.slug), s.n || 0, s.active || 0, r1(s.ppd || 0), tp ? txt(`${tp.title || tp.username} (${r1(tp.ppd)} post/kun)`) : "", tp ? `https://t.me/${tp.username}` : ""]);
   }
   const tot = await db.one(`SELECT COUNT(*) AS all_n, SUM(CASE WHEN checked_at IS NOT NULL THEN 1 ELSE 0 END) AS checked,
     SUM(CASE WHEN is_job=1 AND closed=0 THEN 1 ELSE 0 END) AS jobs, SUM(CASE WHEN checked_at IS NULL THEN 1 ELSE 0 END) AS queued FROM channels`);
   const kw = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) AS done FROM keywords");
-  rows.push([], ["Umumiy holat", ""],
+  rows.push([], ["Umumiy holat"],
     ["Topilgan kanallar (jami)", tot.all_n || 0], ["Tekshirilgan", tot.checked || 0], ["Ish/vakansiya kanallari", tot.jobs || 0],
     ["Tekshirish navbatida", tot.queued || 0], ["Qidirilgan kalit so'zlar", `${kw.done || 0} / ${kw.n || 0}`],
-    ["Yangilangan", fmtDate(t, true)]);
-  return csv(rows);
+    ["Yangilangan", fmtDate(now(), true)]);
+  return rows;
 }
+
+/** Barcha varaqlar: [{slug, title, rows}]. */
+export async function allTabs(db) {
+  const g = await growthMap(db);
+  const out = [{ slug: "umumiy", title: "Umumiy", rows: await summaryRows(db) }];
+  for (const r of TABS) out.push({ slug: r.slug, title: rname(r.slug), rows: await regionRows(db, r.slug, g) });
+  return out;
+}
+
+// ---------------------------------------------------------------- CSV (IMPORTDATA uchun)
+/** O'nli sonlar vergul bilan (ru va en joylashuvda ham sana bo'lib qolmaydi). */
+function cell(v) {
+  if (v == null) return "";
+  let s = typeof v === "number" ? String(v).replace(".", ",") : String(v);
+  if (/[",\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+export const toCsv = (rows) => rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+export const regionCsv = async (db, slug) => toCsv(await regionRows(db, slug));
+export const summaryCsv = async (db) => toCsv(await summaryRows(db));
 
 export const TAB_SLUGS = ["umumiy", ...TABS.map((r) => r.slug)];
 export const tabTitle = (slug) => (slug === "umumiy" ? "Umumiy" : rname(slug));
-export { REGIONS };

@@ -59,7 +59,9 @@ export function refsIn(html) {
   const users = new Set();
   const addlists = new Set();
   const s = unescapeHtml(String(html || ""));
-  for (const m of s.matchAll(/(?:https?:\/\/)?(?:t|telegram)\.me\/addlist\/([\w-]{6,})/gi)) addlists.add(m[1]);
+  // "…" bilan tugagan havola — Telegram qisqartirib ko'rsatgan matn, to'liq kod href ichida bo'ladi
+  for (const m of s.matchAll(/(?:https?:\/\/)?(?:t|telegram)\.me\/addlist\/([\w-]{6,})(…|\.\.\.)?/gi)) if (!m[2]) addlists.add(m[1]);
+  for (const a of [...addlists]) if ([...addlists].some((b) => b !== a && b.startsWith(a))) addlists.delete(a);
   for (const m of s.matchAll(/(?:https?:\/\/)?(?:t|telegram)\.me\/(?:s\/)?([A-Za-z]\w{3,31})/gi)) {
     const u = m[1].toLowerCase();
     if (!SKIP_USERS.has(u)) users.add(u);

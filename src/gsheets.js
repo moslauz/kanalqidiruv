@@ -1,0 +1,165 @@
+// Google Sheets: botdan Google hisobini ulash (OAuth), jadvalni yaratish va har soatda yangilash.
+// Ruxsat faqat "drive.file": bot faqat o'zi yaratgan fayllarni ko'radi va o'zgartiradi.
+import { allTabs } from "./export.js";
+import { now } from "./util.js";
+
+export const SCOPE = "https://www.googleapis.com/auth/drive.file";
+const AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN = "https://oauth2.googleapis.com/token";
+const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
+
+export class GError extends Error {
+  constructor(msg, { revoked = false, missing = false } = {}) {
+    super(msg);
+    this.revoked = revoked; // ruxsat bekor qilingan — qayta ulash kerak
+    this.missing = missing; // jadval o'chirilgan — yangisi yaratiladi
+  }
+}
+
+export const redirectUri = (app) => `${app.env.PUBLIC_URL}/oauth/google`;
+
+/** Google'ga kirish havolasi (state — bir martalik kod). */
+export async function authUrl(app, state) {
+  const p = new URLSearchParams({
+    client_id: app.db.get("g_client_id"), redirect_uri: redirectUri(app), response_type: "code", scope: SCOPE,
+    access_type: "offline", prompt: "consent", include_granted_scopes: "true", state,
+  });
+  return `${AUTH}?${p}`;
+}
+
+async function tokenRequest(app, params) {
+  const r = await app.fetch(TOKEN, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: app.db.get("g_client_id"), client_secret: app.db.get("g_client_secret"), ...params }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const code = d.error || r.status;
+    if (code === "invalid_grant") throw new GError("Google ruxsati bekor qilingan yoki eskirgan — qayta ulang.", { revoked: true });
+    if (code === "invalid_client" || code === "unauthorized_client") throw new GError("Client ID yoki Client secret noto'g'ri.", { revoked: true });
+    throw new GError(`Google xatosi: ${d.error_description || code}`);
+  }
+  return d;
+}
+
+/** OAuth kodi → refresh token. */
+export async function exchangeCode(app, code) {
+  const d = await tokenRequest(app, { code, grant_type: "authorization_code", redirect_uri: redirectUri(app) });
+  if (!d.refresh_token) throw new GError("Google uzoq muddatli ruxsat bermadi — qayta urinib ko'ring.");
+  await app.db.set("g_refresh", d.refresh_token);
+  await app.db.set("g_access", { token: d.access_token, exp: now() + (d.expires_in || 3600) - 120 });
+  await app.db.set("g_error", null);
+}
+
+async function accessToken(app) {
+  const a = app.db.get("g_access");
+  if (a?.token && a.exp > now()) return a.token;
+  const d = await tokenRequest(app, { refresh_token: app.db.get("g_refresh"), grant_type: "refresh_token" });
+  await app.db.set("g_access", { token: d.access_token, exp: now() + (d.expires_in || 3600) - 120 });
+  return d.access_token;
+}
+
+async function api(app, method, url, body) {
+  const token = await accessToken(app);
+  const r = await app.fetch(url, {
+    method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 404) throw new GError("Jadval topilmadi (o'chirilgan bo'lishi mumkin)", { missing: true });
+  if (r.status === 401) { await app.db.set("g_access", null); throw new GError("Google ruxsati eskirdi — keyingi safar yangilanadi"); }
+  if (r.status === 403 && /storage|quota/i.test(JSON.stringify(d))) throw new GError("Google Drive xotirasi to'la — joy bo'shating.");
+  if (!r.ok) throw new GError(`Google Sheets xatosi ${r.status}: ${d.error?.message || ""}`.trim());
+  return d;
+}
+
+const COL_WIDTHS = [40, 230, 250, 90, 90, 95, 110, 140, 95, 95, 85, 130, 55, 230, 110, 170, 95, 200];
+
+/** Yangi jadval: har viloyat alohida varaq, birinchi qator qotirilgan va qalin. */
+export async function createSheet(app) {
+  const tabs = await allTabs(app.db);
+  const d = await api(app, "POST", SHEETS, {
+    properties: { title: "Ish kanallari — O'zbekiston", locale: "en_US", timeZone: "Asia/Tashkent" },
+    sheets: tabs.map((t, i) => ({ properties: { sheetId: i, title: t.title, index: i, gridProperties: { frozenRowCount: 1 } } })),
+  });
+  const requests = [];
+  tabs.forEach((t, i) => {
+    requests.push({ repeatCell: { range: { sheetId: i, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.95, blue: 1 }, wrapStrategy: "WRAP" } }, fields: "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)" } });
+    const widths = t.slug === "umumiy" ? [200, 110, 150, 150, 320, 250] : COL_WIDTHS;
+    widths.forEach((px, c) => requests.push({ updateDimensionProperties: { range: { sheetId: i, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
+  });
+  await api(app, "POST", `${SHEETS}/${d.spreadsheetId}:batchUpdate`, { requests });
+  await app.db.set("sheet_id", d.spreadsheetId);
+  await app.db.set("sheet_url", d.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${d.spreadsheetId}/edit`);
+  await writeTabs(app, d.spreadsheetId, tabs);
+  return app.db.get("sheet_url");
+}
+
+const q = (title) => `'${title.replace(/'/g, "''")}'`;
+
+async function writeTabs(app, id, tabs) {
+  await api(app, "POST", `${SHEETS}/${id}/values:batchClear`, { ranges: tabs.map((t) => q(t.title)) });
+  await api(app, "POST", `${SHEETS}/${id}/values:batchUpdate`, {
+    valueInputOption: "USER_ENTERED",
+    data: tabs.map((t) => ({ range: `${q(t.title)}!A1`, values: t.rows.map((r) => (r.length ? r : [""])) })),
+  });
+  await app.db.set("sheet_synced", now());
+}
+
+/** Jadvalni yangilaydi (yo'q bo'lsa — yaratadi). */
+export async function syncSheet(app) {
+  const id = app.db.get("sheet_id");
+  try {
+    if (!id) return { created: await createSheet(app) };
+    await writeTabs(app, id, await allTabs(app.db));
+    await app.db.set("g_error", null);
+    return { synced: true };
+  } catch (e) {
+    if (e instanceof GError && e.missing && id) {
+      await app.db.set("sheet_id", null);
+      return { created: await createSheet(app) };
+    }
+    await app.db.set("g_error", { at: now(), message: e.message });
+    if (e instanceof GError && e.revoked) {
+      await app.db.set("g_refresh", null);
+      await app.notify(`⚠️ Google uzildi: ${e.message}\nBotda «📄 Jadval» bo'limidan qayta ulang.`);
+    }
+    throw e;
+  }
+}
+
+/** Har qadamda chaqiriladi: oxirgi yangilanishdan sheet_sync_min daqiqa o'tgan bo'lsa yangilaydi. */
+export async function sheetStep(app) {
+  if (!app.db.get("g_refresh")) return { skipped: "Google ulanmagan" };
+  const every = (Number(app.db.get("sheet_sync_min")) || 60) * 60;
+  const last = Number(app.db.get("sheet_synced") || 0);
+  const errAt = app.db.get("g_error")?.at || 0;
+  if (now() - last < every || now() - errAt < 600) return { skipped: "vaqti emas" };
+  return syncSheet(app);
+}
+
+const page = (title, text) => new Response(
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>`
+  + `<body style="font-family:system-ui,sans-serif;max-width:480px;margin:15vh auto;padding:0 20px;text-align:center"><h2>${title}</h2><p>${text}</p></body>`,
+  { headers: { "content-type": "text/html; charset=utf-8" } });
+
+/** Google ruxsatdan so'ng shu manzilga qaytaradi: /oauth/google?code=…&state=… */
+export async function oauthCallback(app, url, waitUntil) {
+  const st = app.db.get("g_state");
+  if (url.searchParams.get("error")) return page("❌ Ulanmadi", "Google ruxsat bermadi. Botga qaytib, qaytadan urinib ko'ring.");
+  if (!st || st.state !== url.searchParams.get("state") || st.exp < now()) return page("❌ Havola eskirgan", "Botda «🔗 Google'ni ulash» ni qaytadan bosing.");
+  await app.db.set("g_state", null);
+  try {
+    await exchangeCode(app, url.searchParams.get("code") || "");
+  } catch (e) {
+    await app.notify(`❌ Google ulanmadi: ${e.message}`);
+    return page("❌ Ulanmadi", String(e.message).replace(/[<>&]/g, ""));
+  }
+  waitUntil((async () => {
+    try {
+      const r = await syncSheet(app);
+      await app.notify(`✅ Google ulandi.\nJadval: ${app.db.get("sheet_url")}${r.created ? "\nJadval yaratildi va har soatda o'zi yangilanadi." : ""}`);
+    } catch (e) { await app.notify(`⚠️ Google ulandi, lekin jadval yozilmadi: ${e.message}`); }
+  })());
+  return page("✅ Google ulandi", "Jadval yaratilmoqda. Botga qayting — havola bir necha soniyada keladi.");
+}

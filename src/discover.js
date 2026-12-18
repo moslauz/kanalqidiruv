@@ -49,6 +49,12 @@ export async function discoverStep(app) {
   } catch (e) {
     const err = e instanceof MTError ? e : new MTError(String(e?.message || e));
     await db.set("mt_last", { op: op.op, arg: op.arg, at: t, error: err.message });
+    // shu kanal/papkaga oid xato (muddati o'tgan havola va h.k.) — profil sog', navbat davom etadi
+    const itemErr = /INVITE_SLUG_(EXPIRED|INVALID)|CHATLIST|USERNAME_(INVALID|NOT_OCCUPIED)|CHANNEL_(INVALID|PRIVATE)|CHAT_ADMIN_REQUIRED|QUERY_TOO_SHORT|SEARCH_QUERY_EMPTY/.test(err.message);
+    if (itemErr && !err.wait && !err.fatal) {
+      await markDone(db, op, 0, t);
+      return { op: op.op, arg: op.arg, error: err.message };
+    }
     await db.set("mt_error", { at: t, message: err.message });
     if (err.wait) await db.set("mt_skip_until", t + err.wait + 60);
     else if (err.fatal) {

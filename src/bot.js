@@ -1,6 +1,8 @@
 // Boshqaruv boti: holat, jadval, Telegram profilni ulash, kanal qo'shish, kanal kartasi, kalit so'zlar.
 import { ensureSetup } from "./app.js";
-import { STATUSES, TAB_SLUGS, tabTitle } from "./export.js";
+import { STATUSES } from "./export.js";
+import { authUrl, redirectUri, syncSheet } from "./gsheets.js";
+import { randomCode } from "./app.js";
 import { MTError } from "./mt.js";
 import { REGIONS, TABS, rname } from "./regions.js";
 import { kb } from "./tg.js";
@@ -102,6 +104,25 @@ async function onCallback(ctx, data) {
     }
     case "re": await ctx.db.run("UPDATE channels SET next_check=0 WHERE username=?", args[0]); return cardView(ctx, args[0], "🔄 1–2 daqiqada qayta o'lchanadi.");
     case "cd": return cardView(ctx, args[0]);
+    case "gcl": return ctx.ask("g_client_id", "🔑 <b>Client ID</b> ni yuboring (…apps.googleusercontent.com bilan tugaydi).\n" + SECRET_NOTE);
+    case "gconn": {
+      if (!ctx.db.get("g_client_id")) return sheetView(ctx);
+      const state = randomCode(24);
+      await ctx.db.set("g_state", { state, exp: now() + 1800 });
+      return ctx.show("🔗 Tugmani bosing, jadval yaratiladigan Google hisobini tanlang va ruxsat bering.\n\n"
+        + "Agar «Google hasn't verified this app» chiqsa: <b>Advanced</b> → <b>Go to Kanal qidiruv</b> → Continue. Bu sizning o'z ilovangiz, xavfsiz.\n\nHavola 30 daqiqa amal qiladi.",
+        kb([[["🔗 Google bilan kirish", await authUrl(ctx.app, state)]], [["⬅️ Orqaga", "sh"]]]));
+    }
+    case "gsync": {
+      try {
+        const r = await syncSheet(ctx.app);
+        return sheetView(ctx, r.created ? "✅ Jadval yaratildi." : "✅ Jadval yangilandi.");
+      } catch (e) { return sheetView(ctx, `❌ ${esc(e.message)}`); }
+    }
+    case "gdis": return ctx.show("Google uzilsinmi? Jadval o'chmaydi, lekin yangilanmay qoladi.", kb([[["✅ Ha, uzish", "gdisy"], ["❌ Yo'q", "sh"]]]));
+    case "gdisy":
+      for (const k of ["g_refresh", "g_access", "g_error"]) await ctx.db.set(k, null);
+      return sheetView(ctx, "🔌 Google uzildi.");
     case "pause": await ctx.db.set("paused", !ctx.db.get("paused")); return menu(ctx);
     default: return menu(ctx);
   }
@@ -143,17 +164,44 @@ async function statusView(ctx) {
   return ctx.show(lines.join("\n"), kb([[["🔄 Yangilash", "h"]], [["⬅️ Orqaga", "m"]]]));
 }
 
-async function sheetView(ctx) {
+const G_GUIDE = (app) => [
+  "Google bir marta «kalit» (OAuth client) yaratishni talab qiladi. Bepul, karta kerak emas, ~5 daqiqa:",
+  "1. https://console.cloud.google.com ga Google hisobingiz bilan kiring → yuqorida «Select a project» → <b>New project</b> → nomi: <code>Kanal qidiruv</code> → Create.",
+  "2. https://console.cloud.google.com/apis/library/sheets.googleapis.com → <b>Enable</b> (Google Sheets API).",
+  "3. https://console.cloud.google.com/auth/overview → <b>Get started</b> → App name: <code>Kanal qidiruv</code>, email — o'zingizniki → Audience: <b>External</b> → Create.",
+  "4. https://console.cloud.google.com/auth/audience → <b>Publish app</b> → Confirm (aks holda ruxsat 7 kunda tugaydi).",
+  "5. https://console.cloud.google.com/auth/clients → <b>Create client</b> → Application type: <b>Web application</b> → Authorized redirect URIs → <b>Add URI</b>:",
+  `<code>${esc(redirectUri(app))}</code>`,
+  "→ Create. Chiqqan <b>Client ID</b> va <b>Client secret</b> ni shu botga yuborasiz.",
+].join("\n");
+
+async function sheetView(ctx, note = "") {
   const { db } = ctx;
   const url = db.get("sheet_url");
-  const base = `${ctx.app.env.PUBLIC_URL}/csv`;
-  const key = db.get("export_key");
-  const lines = ["📄 <b>Jadval</b>", ""];
-  if (url) lines.push(`Google Sheets: ${esc(url)}`, "", "Jadval har bir varaqni taxminan soatda bir marta o'zi yangilaydi.");
-  else lines.push("Google Sheets jadvali hali ulanmagan.");
-  lines.push("", "Varaqlar uchun ma'lumot manzillari (IMPORTDATA):");
-  for (const s of TAB_SLUGS) lines.push(`• ${esc(tabTitle(s))}: <code>${esc(`${base}/${s}?k=${key}`)}</code>`);
-  return ctx.show(lines.join("\n"), backKb());
+  const lines = ["📄 <b>Jadval (Google Sheets)</b>", ""];
+  const rows = [];
+  if (db.get("g_refresh")) {
+    lines.push("Google: ✅ ulangan");
+    if (url) lines.push(`Jadval: ${esc(url)}`);
+    const synced = db.get("sheet_synced");
+    lines.push(`Oxirgi yangilanish: ${synced ? fmtDate(synced, true) : "hali yo'q"} · har ${Number(db.get("sheet_sync_min")) || 60} daqiqada o'zi yangilanadi.`);
+    if (url) rows.push([["📄 Jadvalni ochish", url]]);
+    rows.push([["🔄 Hozir yangilash", "gsync"], ["🔌 Google'ni uzish", "gdis"]]);
+  } else {
+    lines.push("Google hali ulanmagan. Ulangach, bot Google hisobingizda jadval yaratadi: har viloyat alohida varaqda, «Umumiy» — xulosa. Jadval har soatda o'zi yangilanadi.");
+    if (db.get("g_client_id")) {
+      lines.push("", "«🔗 Google'ni ulash» ni bosing, hisobingizni tanlang va ruxsat bering.");
+      rows.push([["🔗 Google'ni ulash", "gconn"]], [["🔑 Client ID/secret'ni almashtirish", "gcl"]]);
+    } else {
+      lines.push("", G_GUIDE(ctx.app));
+      rows.push([["🔑 Client ID va secret'ni yuborish", "gcl"]]);
+    }
+  }
+  const err = db.get("g_error");
+  if (err?.message) lines.push("", `Oxirgi xato (${fmtDate(err.at, true)}): ${esc(err.message)}`);
+  if (note) lines.push("", note);
+  rows.push([["⬅️ Orqaga", "m"]]);
+  return ctx.show(lines.join("\n"), kb(rows));
 }
 
 async function profileView(ctx, note = "") {
@@ -234,6 +282,22 @@ async function addChannels(ctx, msg) {
 }
 
 const INPUTS = {
+  g_client_id: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    await ctx.deleteIncoming();
+    if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(v)) return ctx.reply("Client ID <code>….apps.googleusercontent.com</code> bilan tugaydi. Qaytadan yuboring.");
+    await ctx.db.setState(ctx.chatId, { action: "g_client_secret", id: v });
+    return ctx.reply("🔑 Endi <b>Client secret</b> ni yuboring.\n" + SECRET_NOTE);
+  },
+  g_client_secret: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    await ctx.deleteIncoming();
+    if (!/^[\w-]{20,80}$/.test(v)) return ctx.reply("Bu Client secret'ga o'xshamaydi (odatda GOCSPX- bilan boshlanadi). Qaytadan yuboring.");
+    await ctx.db.set("g_client_id", st.id);
+    await ctx.db.set("g_client_secret", v);
+    await ctx.db.setState(ctx.chatId, null);
+    return sheetView(ctx, "✅ Saqlandi. Endi «🔗 Google'ni ulash» ni bosing.");
+  },
   ch_add: (ctx, st, msg) => addChannels(ctx, msg),
   card: async (ctx, st, msg) => {
     const { users } = usernamesFrom(msg);

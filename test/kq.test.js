@@ -245,3 +245,101 @@ test("jadval: viloyat varag'i va umumiy xulosa", async () => {
   assert.match(sum, /Namangan,2,2,/);
   assert.match(sum, /Ish\/vakansiya kanallari,2/);
 });
+
+test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async () => {
+  const env = makeEnv();
+  const tme = new FakeTme();
+  const tg = new FakeTelegram();
+  const base = makeFetch(tme, tg);
+  const g = { calls: [], refreshOk: true, missing: false };
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.hostname === "oauth2.googleapis.com") {
+      const p = new URLSearchParams(String(init.body));
+      g.calls.push(["token", p.get("grant_type")]);
+      assert.equal(p.get("client_secret"), "GOCSPX-abcdefghijklmnopqrstuv");
+      if (p.get("grant_type") === "authorization_code") {
+        assert.equal(p.get("code"), "kod-777");
+        assert.equal(p.get("redirect_uri"), "https://kq.example/oauth/google");
+        return Response.json({ access_token: "at1", refresh_token: "rt1", expires_in: 3600 });
+      }
+      if (!g.refreshOk) return Response.json({ error: "invalid_grant" }, { status: 400 });
+      return Response.json({ access_token: "at2", expires_in: 3600 });
+    }
+    if (u.hostname === "sheets.googleapis.com") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      g.calls.push(["sheets", u.pathname.split("/").pop(), body]);
+      if (g.missing) { g.missing = false; return Response.json({ error: { message: "not found" } }, { status: 404 }); }
+      if (u.pathname === "/v4/spreadsheets") return Response.json({ spreadsheetId: "S1", spreadsheetUrl: "https://docs.google.com/spreadsheets/d/S1/edit" });
+      return Response.json({});
+    }
+    return base(url, init);
+  };
+  const app = await makeApp(env, { fetchImpl });
+  await step(app, 0);
+  await app.db.set("admin_id", 7);
+  tme.add("toshkent_ish", { title: "Toshkent ish", subs: 1000 });
+  await handleUpdate(app, msg(7, "@toshkent_ish"));
+
+  await handleUpdate(app, cbq(7, "sh"));
+  assert.match(tg.last().text, /Google hali ulanmagan/);
+  assert.match(tg.last().text, /kq\.example\/oauth\/google/);
+  await handleUpdate(app, cbq(7, "gcl"));
+  await handleUpdate(app, msg(7, "noto'g'ri"));
+  assert.match(tg.last().text, /Qaytadan/);
+  await handleUpdate(app, msg(7, "123-abc.apps.googleusercontent.com"));
+  await handleUpdate(app, msg(7, "GOCSPX-abcdefghijklmnopqrstuv"));
+  assert.equal(app.db.get("g_client_id"), "123-abc.apps.googleusercontent.com");
+  assert.equal(tg.calls.filter((c) => c.method === "deleteMessage").length, 3);
+  assert.match(tg.last().text, /Saqlandi/);
+
+  await handleUpdate(app, cbq(7, "gconn"));
+  const btn = tg.last().reply_markup.inline_keyboard[0][0];
+  const auth = new URL(btn.url);
+  assert.equal(auth.searchParams.get("scope"), "https://www.googleapis.com/auth/drive.file");
+  const state = auth.searchParams.get("state");
+  assert.equal(state, app.db.get("g_state").state);
+
+  // Google'dan qaytish
+  const { oauthCallback, sheetStep } = await import("../src/gsheets.js");
+  const waits = [];
+  const worker = { fetch: async (req, e) => oauthCallback(await makeApp(e, { fetchImpl }), new URL(req.url), (p) => waits.push(p)) };
+  const ctx = {};
+  const bad = await worker.fetch(new Request(`https://kq.example/oauth/google?code=x&state=boshqa`), env, ctx);
+  assert.match(await bad.text(), /eskirgan/);
+  const ok = await worker.fetch(new Request(`https://kq.example/oauth/google?code=kod-777&state=${state}`), env, ctx);
+  assert.match(await ok.text(), /Google ulandi/);
+  await Promise.all(waits);
+  const app2 = await makeApp(env, { fetchImpl });
+  assert.equal(app2.db.get("g_refresh"), "rt1");
+  assert.equal(app2.db.get("sheet_id"), "S1");
+  assert.equal(app2.db.get("g_state"), null);
+  assert.ok(tg.sent(7).some((m) => /Jadval: https:\/\/docs\.google\.com/.test(m.body.text)));
+  const create = g.calls.find((c) => c[1] === "spreadsheets");
+  assert.equal(create[2].sheets.length, 17);
+  const upd = g.calls.filter((c) => c[1] === "values:batchUpdate").pop()[2];
+  assert.equal(upd.valueInputOption, "USER_ENTERED");
+  assert.ok(upd.data.length === 17 && upd.data.every((d) => d.values.length >= 1));
+  // state bir martalik
+  const again = await worker.fetch(new Request(`https://kq.example/oauth/google?code=kod-777&state=${state}`), env, ctx);
+  assert.match(await again.text(), /eskirgan/);
+
+  // har soatda: vaqti kelmagan — o'tkaziladi; kelganda yangilanadi
+  assert.equal((await sheetStep(app2)).skipped, "vaqti emas");
+  await app2.db.set("sheet_synced", now() - 3601);
+  assert.equal((await sheetStep(app2)).synced, true);
+
+  // jadval o'chirilgan bo'lsa — yangisi yaratiladi
+  g.missing = true;
+  await app2.db.set("sheet_synced", 0);
+  assert.ok((await sheetStep(app2)).created);
+
+  // ruxsat bekor qilingan
+  g.refreshOk = false;
+  await app2.db.set("g_access", null);
+  await app2.db.set("sheet_synced", 0);
+  await assert.rejects(sheetStep(app2));
+  assert.equal(app2.db.get("g_refresh"), null);
+  assert.ok(tg.sent(7).some((m) => /Google uzildi/.test(m.body.text)));
+  assert.equal((await sheetStep(app2)).skipped, "Google ulanmagan");
+});
