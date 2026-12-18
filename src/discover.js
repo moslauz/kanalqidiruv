@@ -27,6 +27,11 @@ export async function nextOp(db, counter) {
     const tags = db.get("hashtags") || [];
     if (tags.length) return { op: "hashtag", arg: tags[Math.floor(counter / 6) % tags.length] };
   }
+  // har 3-amal: kino botlar va odam qo'shish xizmatlari so'zlari (ular ko'p, viloyatlar bilan teng navbat kutmasin)
+  if (counter % 3 === 2) {
+    const k = await db.one(`SELECT q FROM keywords WHERE kind IN ('kino','xizmat') AND last_run<? ORDER BY custom DESC, last_run, rowid LIMIT 1`, now() - KEYWORD_REPEAT);
+    if (k) return { op: "search", arg: k.q };
+  }
   // viloyatlar navbatma-navbat: har viloyatning 1-so'zi, keyin 2-so'zi va h.k. — bitta viloyat (yoki umumiy so'zlar) boshqalarni kutdirib qo'ymaydi
   const kw = await db.one(`SELECT q FROM (SELECT q, custom, last_run, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY last_run, rowid) AS rn
     FROM keywords WHERE last_run<?) ORDER BY custom DESC, rn, last_run, kind LIMIT 1`, now() - KEYWORD_REPEAT);
@@ -77,6 +82,7 @@ export async function discoverStep(app) {
     return { op: op.op, arg: op.arg, error: err.message };
   }
   const added = await db.addCandidates(found.map((c) => c.username), SOURCE[op.op]);
+  if (found.bots?.length) await db.addBots(found.bots, "qidiruv:" + op.arg);
   await markDone(db, op, added, t);
   await db.set("mt_last", { op: op.op, arg: op.arg, at: t, found: found.length, added });
   return { op: op.op, arg: op.arg, found: found.length, added };

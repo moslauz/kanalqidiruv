@@ -18,6 +18,18 @@ export const SERVICE = [
   "живые подписчики", "подписчики узбекистан", "обязательная подписка", "одам қўшиш", "обуначи қўшиш",
 ];
 
+// kino botlar va kino kanallar: botlar tavsifida egasining kanali bo'ladi, odam qo'shish xizmatlari asosan o'sha yerda
+export const KINO = [
+  "kino bot", "kinobot", "kino botlar", "kino kod", "kodli kino", "kod orqali kino", "kino kodlari", "kino kodi", "uzbek kino", "o'zbek kino",
+  "o'zbekcha kino", "uzbekcha kino", "tarjima kino", "tarjima kinolar", "world kino", "kinochi", "kinochi bot", "uzmovi", "uzmovi bot", "uz movie",
+  "uzmovie", "movie bot", "film bot", "filmlar", "kino olami", "kino dunyosi", "kino zal", "kino premyera", "premyera kinolar", "yangi kinolar",
+  "kino yuklash", "kino yuklab olish", "kino izlash", "kino qidirish", "kino top", "kino uz", "kinolar", "kino tv", "hd kino", "kino hd",
+  "uzbek tilida kino", "o'zbek tilida kinolar", "turk seriallari", "turk serial", "hind kino", "hind kinolar", "koreys serial", "dorama uzbek",
+  "anime uzbek", "anime bot", "multfilm", "multfilmlar", "multfilm bot", "serial bot", "seriallar", "jangari kino", "fantastik kino",
+  "ujas kino", "qo'rqinchli kino", "komediya kino", "kino_uz", "tasix kino", "kino portal", "kinomania", "kino baza", "kino arxiv",
+  "кино бот", "узбек кино", "таржима кино", "кинолар", "узбекча кино", "кино код", "фильмы на узбекском",
+];
+
 /** Barcha avtomatik kalit so'zlar: [{q, kind}] (kind — viloyat slug'i yoki "umumiy"). */
 export function generateKeywords() {
   const out = [];
@@ -28,6 +40,7 @@ export function generateKeywords() {
   };
   for (const q of GENERAL) push(q, "umumiy");
   for (const q of SERVICE) push(q, "xizmat");
+  for (const q of KINO) push(q, "kino");
   for (const [slug, p] of Object.entries(PLACES)) {
     for (const place of p.lat) for (const t of UZ_TERMS) push(t.replace("{p}", place), slug);
     for (const place of p.cyr) for (const t of RU_TERMS) push(t.replace("{p}", place), slug);

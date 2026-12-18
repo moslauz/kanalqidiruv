@@ -233,9 +233,11 @@ async function svcView(ctx, note = "") {
   const { db } = ctx;
   const subs = (await latestOffers(db, "subs")).filter((o) => o.svc_status !== "firibgar" && !o.closed);
   const n = await db.one("SELECT COUNT(*) AS n FROM channels WHERE is_svc=1");
+  const b = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN checked_at IS NOT NULL THEN 1 ELSE 0 END) AS done, SUM(COALESCE(refs,0)) AS refs FROM bots");
   const aud = { yopiq: "yopiq", ochiq: "ochiq" };
   const lines = ["💰 <b>Odam qo'shish xizmatlari</b> (faqat jonli odam, asosan kino botlar orqali)", "",
-    `Topilgan xizmatlar: <b>${n?.n || 0}</b> · narxlar: ${subs.length}`, ""];
+    `Topilgan xizmatlar: <b>${n?.n || 0}</b> · narxlar: ${subs.length}`,
+    `🎬 Kino botlar: ${b?.n || 0} ta topildi, ${b?.done || 0} tasining tavsifi o'qildi (${b?.refs || 0} ta kanal/admin havolasi)`, ""];
   if (subs.length) {
     lines.push("👥 <b>Eng arzon — 1000 ta odam:</b>");
     for (const o of subs.slice(0, 10)) {
@@ -333,8 +335,16 @@ function usernamesFrom(msg) {
 }
 
 async function addChannels(ctx, msg) {
-  const { users, lists } = usernamesFrom(msg);
-  if (!users.length && !lists.length) return menu(ctx);
+  const all = usernamesFrom(msg);
+  const lists = all.lists;
+  // @..._bot — kanal emas: bot tavsifidagi kanallar tekshiriladi
+  const botNames = all.users.filter((u) => u.endsWith("bot"));
+  const users = all.users.filter((u) => !u.endsWith("bot"));
+  if (!users.length && !lists.length && !botNames.length) return menu(ctx);
+  if (botNames.length) {
+    await ctx.db.addBots(botNames, "qo'lda");
+    await ctx.db.run(`UPDATE bots SET checked_at=NULL WHERE username IN (${botNames.map(() => "?").join(",")})`, ...botNames);
+  }
   const added = await ctx.db.addCandidates(users, "qo'lda");
   if (users.length) await ctx.db.run(`UPDATE channels SET next_check=0 WHERE username IN (${users.map(() => "?").join(",")})`, ...users);
   await ctx.db.addAddlists(lists);
@@ -352,6 +362,7 @@ async function addChannels(ctx, msg) {
       parts.push(`💰 Narx posti o'qildi: @${esc(u)} xizmatlar ro'yxatiga qo'shildi («💰 Odam qo'shish narxlari»).`);
     }
   }
+  if (botNames.length) parts.push(`🎬 ${botNames.length} ta bot qabul qilindi — tavsifidagi kanallar 1–5 daqiqada tekshiriladi.`);
   if (users.length) parts.push(`✅ ${users.length} ta kanal qabul qilindi (${added} tasi yangi). 1–5 daqiqada o'lchanadi.`);
   if (lists.length) parts.push(`📁 ${lists.length} ta papka qo'shildi — profil ulangan bo'lsa, ichidagi kanallar olinadi.`);
   return ctx.reply(parts.join("\n"), kb([[["➕ Yana qo'shish", "add"], ["⬅️ Menyu", "m"]]]));

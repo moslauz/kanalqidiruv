@@ -29,6 +29,10 @@ export const SCHEMA = [
     conditions TEXT, warnings TEXT, contacts TEXT, post_date INTEGER, first_seen INTEGER, last_seen INTEGER, changed_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS offers_user ON offers(username)`,
   `CREATE INDEX IF NOT EXISTS offers_kind ON offers(kind, price)`,
+  // kino va boshqa botlar: tavsifida (t.me/<bot> sahifasi) ko'pincha egasining kanali yoki reklama admini bo'ladi
+  `CREATE TABLE IF NOT EXISTS bots (username TEXT PRIMARY KEY, title TEXT, about TEXT, source TEXT, found_at INTEGER NOT NULL,
+    checked_at INTEGER, refs INTEGER, err TEXT)`,
+  `CREATE INDEX IF NOT EXISTS bots_checked ON bots(checked_at)`,
 ];
 
 export const DEFAULTS = {
@@ -68,7 +72,7 @@ export class DB {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
     for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE channels ADD COLUMN is_svc INTEGER NOT NULL DEFAULT 0", "ALTER TABLE channels ADD COLUMN svc_status TEXT NOT NULL DEFAULT 'yangi'",
-      "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER"]) {
+      "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER", "ALTER TABLE refs ADD COLUMN src TEXT"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
   }
@@ -101,10 +105,22 @@ export class DB {
   }
 
   /** Postlarda tilga olingan nomlar: kanalmi yoki odammi — keyin bot orqali tekshiriladi. */
-  async addRefs(usernames) {
+  async addRefs(usernames, src = null) {
     const list = [...new Set(usernames.map((u) => String(u || "").toLowerCase()).filter((u) => /^[a-z]\w{3,31}$/.test(u)))];
     if (!list.length) return;
-    await this.batch(list.map((u) => ["INSERT OR IGNORE INTO refs(username, at) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM channels WHERE username=?)", u, now(), u]));
+    await this.batch(list.map((u) => ["INSERT OR IGNORE INTO refs(username, at, src) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM channels WHERE username=?)", u, now(), src, u]));
+  }
+
+  /** Yangi botlar (bor bo'lsa — o'zgarmaydi). Qo'shilganlar soni. */
+  async addBots(usernames, source) {
+    const list = [...new Set(usernames.map((u) => String(u || "").toLowerCase().replace(/^@/, "")).filter((u) => /^[a-z]\w{3,31}$/.test(u) && u.endsWith("bot")))];
+    if (!list.length) return 0;
+    let added = 0;
+    for (let i = 0; i < list.length; i += 50) {
+      const res = await this.d1.batch(list.slice(i, i + 50).map((u) => this.d1.prepare("INSERT OR IGNORE INTO bots(username, source, found_at) VALUES(?, ?, ?)").bind(u, source, now())));
+      for (const r of res) added += r.meta?.changes || 0;
+    }
+    return added;
   }
 
   async addAddlists(slugs) {

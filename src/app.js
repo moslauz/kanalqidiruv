@@ -3,14 +3,14 @@ import { DB } from "./db.js";
 import { discoverStep } from "./discover.js";
 import { sheetStep } from "./gsheets.js";
 import { SERVICE, seedKeywords } from "./keywords.js";
-import { measureStep, verifyRefs } from "./measure.js";
+import { botStep, measureStep, verifyRefs } from "./measure.js";
 import { MT } from "./mt.js";
 import { svcDigest } from "./offers.js";
 import { svcSheetStep } from "./svcsheet.js";
 import { Bot } from "./tg.js";
 import { now } from "./util.js";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   const db = new DB(env.DB);
@@ -35,6 +35,11 @@ export async function ensureSetup(app) {
     await app.db.run(`UPDATE channels SET next_check=0 WHERE is_job=0 AND (lower(title) LIKE '%reklam%' OR title LIKE '%еклам%' OR title LIKE '%ЕКЛАМ%'
       OR lower(title) LIKE '%ads%' OR lower(about) LIKE '%reklama%' OR lower(about) LIKE '%obunachi%' OR about LIKE '%еклам%')`);
   }
+  if (prev && prev < 6) {
+    // ilgari tekshirilgan kino kanallar o'z botlarini ko'rsatishi uchun qayta o'lchanadi
+    await app.db.run(`UPDATE channels SET next_check=0 WHERE is_job=0 AND closed=0 AND (lower(title) LIKE '%kino%' OR lower(title) LIKE '%film%'
+      OR lower(title) LIKE '%serial%' OR lower(title) LIKE '%movie%' OR title LIKE '%ино%' OR title LIKE '%ИНО%' OR lower(username) LIKE '%kino%')`);
+  }
   if (prev && prev < 5) {
     // reklama tarqatish narxlari kerak emas — faqat odam qo'shish qoladi (kanallar o'zi o'chirilmaydi)
     await app.db.run("DELETE FROM offers WHERE kind<>'subs'");
@@ -58,6 +63,7 @@ export async function step(app, n = 0) {
   if (app.db.get("paused")) return { ...res, paused: true };
   try { res.measure = await measureStep(app, Number(app.db.get("measure_batch")) || 3); } catch (e) { res.errors.push("o'lchash: " + (e.message || e)); }
   try { res.refs = await verifyRefs(app, 10); } catch (e) { res.errors.push("tekshirish: " + (e.message || e)); }
+  try { res.bots = await botStep(app, 2); } catch (e) { res.errors.push("botlar: " + (e.message || e)); }
   try { res.discover = await discoverStep(app); } catch (e) { res.errors.push("qidiruv: " + (e.message || e)); }
   try { res.sheet = await sheetStep(app); } catch (e) { res.errors.push("jadval: " + (e.message || e)); }
   try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); }

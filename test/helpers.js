@@ -34,7 +34,7 @@ const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 
 /** Soxta t.me: {username: {title, about, subs, posts: [{id, text, date, views}]}} */
 export class FakeTme {
-  constructor() { this.channels = {}; this.requests = []; }
+  constructor() { this.channels = {}; this.bots = {}; this.requests = []; }
   add(username, { title, about = "", subs = 1000 } = {}) { this.channels[username] = { title, about, subs, posts: [] }; return this.channels[username]; }
   page(username, before) {
     const c = this.channels[username];
@@ -75,6 +75,11 @@ export function makeFetch(tme, tg) {
     const u = new URL(url);
     if (u.hostname === "t.me") {
       tme.requests.push(url);
+      const bm = /^\/(\w+)$/.exec(u.pathname);
+      if (bm && tme.bots[bm[1]]) {
+        const b = tme.bots[bm[1]];
+        return new Response(`<html><div class="tgme_page_title" dir="auto"><span dir="auto">${escHtml(b.title)}</span></div><div class="tgme_page_description" dir="auto">${b.html}</div></html>`, { status: 200 });
+      }
       const m = /^\/s\/(\w+)$/.exec(u.pathname);
       if (!m || !tme.channels[m[1]]) return new Response("", { status: 302, headers: { location: "https://t.me/" } });
       return new Response(tme.page(m[1], Number(u.searchParams.get("before")) || null), { status: 200 });

@@ -178,7 +178,10 @@ export class MT {
   search(q) {
     return this.run(async (c, Api) => {
       const r = await c.invoke(new Api.contacts.Search({ q, limit: 100 }));
-      return (r.chats || []).map(channelOf).filter(Boolean);
+      const out = (r.chats || []).map(channelOf).filter(Boolean);
+      // topilgan botlar (masalan, kino botlar) — tavsifidagi kanallar keyin tekshiriladi
+      out.bots = (r.users || []).filter((u) => u.bot && u.username).map((u) => u.username.toLowerCase());
+      return out;
     });
   }
 

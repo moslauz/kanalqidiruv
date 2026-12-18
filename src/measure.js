@@ -3,7 +3,7 @@
 import { contactsIn, haramCount, jobScore, langOf } from "./classify.js";
 import { saveOffers } from "./offers.js";
 import { regionOf } from "./regions.js";
-import { fetchChannel, fetchPage, refsIn, TmeError } from "./tme.js";
+import { fetchChannel, fetchPage, htmlText, refsIn, TmeError } from "./tme.js";
 import { DAY, now, textKey } from "./util.js";
 
 /** Postlardan ko'rsatkichlar (sof funksiya — testlanadi). */
@@ -28,6 +28,42 @@ export function metrics(posts, subs, covered, t = now()) {
     engagement: avgViews != null && subs ? Math.round((avgViews / subs) * 1000) / 10 : null,
     last_post_at: lastPost,
   };
+}
+
+export const KINO_RE = /kino|film|serial|movie|multfilm|anime|dorama|кино|фильм|сериал|мульт/i;
+
+/**
+ * Bitta botning t.me sahifasini o'qiydi: tavsifidagi kanal va admin nomlari tekshirish navbatiga qo'shiladi
+ * (kanal bo'lsa — nomzod; u yerda odam qo'shish narxlari bo'lsa, xizmatlar ro'yxatiga tushadi).
+ */
+export async function botStep(app, limit = 1) {
+  const { db } = app;
+  if (now() < Number(db.get("tme_skip_until") || 0)) return { skipped: "t.me cheklovi" };
+  const rows = await db.all("SELECT username FROM bots WHERE checked_at IS NULL ORDER BY found_at LIMIT ?", limit);
+  const out = { checked: 0, refs: 0 };
+  for (const { username } of rows) {
+    let r;
+    try {
+      r = await app.fetch(`https://t.me/${username}`, { headers: { "User-Agent": "Mozilla/5.0 (compatible; TelegramPreviewReader/1.0)", "Accept-Language": "en" }, redirect: "manual" });
+    } catch (e) { return { ...out, error: String(e.message || e) }; }
+    if (r.status === 429) { await db.set("tme_skip_until", now() + 300); return { ...out, limited: true }; }
+    const html = r.status === 200 ? await r.text() : "";
+    const title = /<div class="tgme_page_title"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1];
+    const aboutHtml = /<div class="tgme_page_description[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] || "";
+    const about = htmlText(aboutHtml);
+    const users = new Set(refsIn(aboutHtml).users);
+    for (const m of about.matchAll(/(?<![\w@.])@([A-Za-z]\w{3,31})\b/g)) users.add(m[1].toLowerCase());
+    users.delete(username);
+    const list = [...users].filter((x) => !x.endsWith("bot")).slice(0, 10);
+    await db.addRefs(list, "kinobot");
+    // tavsifdagi boshqa botlar ham navbatga
+    await db.addBots([...about.matchAll(/@([A-Za-z]\w{2,29}bot)\b/gi)].map((m) => m[1]).filter((x) => x.toLowerCase() !== username), "bot:" + username);
+    await db.run("UPDATE bots SET title=?, about=?, checked_at=?, refs=?, err=? WHERE username=?",
+      title ? htmlText(title).slice(0, 120) : null, about.slice(0, 500), now(), list.length, r.status === 200 ? null : `t.me ${r.status}`, username);
+    out.checked++;
+    out.refs += list.length;
+  }
+  return out;
 }
 
 /** Kanal o'z postiga bergan havolalar (ko'rilmagan, eskiroq postlar). */
@@ -113,6 +149,13 @@ export async function measureChannel(app, row) {
   // ish kanali bo'lmasa — odam qo'shish / reklama xizmati narxlari bormi
   let isSvc = 0;
   if (!job.isJob) {
+    // kino kanallar o'z botini ko'rsatadi — bot tavsifida esa egasining (xizmat) kanali bo'ladi
+    if (KINO_RE.test(`${info.title || ""} ${info.about || ""} ${u}`)) {
+      const bots = new Set();
+      for (const src of [info.about, ...posts.slice(-20).map((p) => p.text)]) for (const m of String(src || "").matchAll(/@([A-Za-z]\w{2,29}bot)\b/gi)) bots.add(m[1]);
+      for (const src of [info.aboutHtml, ...posts.slice(-20).map((p) => p.html)]) for (const m of String(src || "").matchAll(/t\.me\/([A-Za-z]\w{2,29}bot)\b/gi)) bots.add(m[1]);
+      try { await db.addBots([...bots].slice(0, 10), "kanal:" + u); } catch { /* */ }
+    }
     try {
       isSvc = (await saveOffers(db, u, posts)) > 0 ? 1 : 0;
       // narxlar eski postda bo'lsa: tavsif yoki postlardagi o'z postiga havola (masalan "Narxlar: t.me/kanal/15")
@@ -145,9 +188,9 @@ export async function measureChannel(app, row) {
  */
 export async function verifyRefs(app, limit = 10) {
   const { db, bot } = app;
-  const rows = await db.all("SELECT username FROM refs WHERE kind='pending' ORDER BY at LIMIT ?", limit);
+  const rows = await db.all("SELECT username, src FROM refs WHERE kind='pending' ORDER BY at LIMIT ?", limit);
   const out = { checked: 0, channels: 0 };
-  for (const { username } of rows) {
+  for (const { username, src } of rows) {
     let kind = "other";
     try {
       const chat = await bot.call("getChat", { chat_id: "@" + username });
@@ -157,7 +200,7 @@ export async function verifyRefs(app, limit = 10) {
       if (e.code === 0) break; // aloqa yo'q — keyinroq
     }
     await db.run("UPDATE refs SET kind=?, at=? WHERE username=?", kind, now(), username);
-    if (kind === "channel") { out.channels += await db.addCandidates([username], "zanjir"); }
+    if (kind === "channel") { out.channels += await db.addCandidates([username], src || "zanjir"); }
     out.checked++;
   }
   return out;

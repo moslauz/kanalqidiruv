@@ -6,7 +6,7 @@ import { DAY, fmtDate, now } from "./util.js";
 export const STATUSES = {
   yangi: "Yangi", yozish: "Yozish kerak", yozildi: "Yozildi", kelishildi: "Kelishildi", rad: "Rad etdi", manba: "Manba qilindi",
 };
-const SOURCES = { qidiruv: "Telegram qidiruvi", tavsiya: "O'xshash kanallar", papka: "Papka (addlist)", heshteg: "Heshteg", zanjir: "Zanjir (boshqa kanalda tilga olingan)", "qo'lda": "Qo'lda qo'shilgan" };
+const SOURCES = { qidiruv: "Telegram qidiruvi", tavsiya: "O'xshash kanallar", papka: "Papka (addlist)", heshteg: "Heshteg", zanjir: "Zanjir (boshqa kanalda tilga olingan)", "qo'lda": "Qo'lda qo'shilgan", kinobot: "Kino bot tavsifi" };
 
 const r1 = (n) => (n == null ? "" : Math.round(n * 10) / 10);
 const txt = (s) => String(s ?? "").replace(/^[=+]+/, "").replace(/\r?\n/g, " "); // formula bo'lib qolmasin

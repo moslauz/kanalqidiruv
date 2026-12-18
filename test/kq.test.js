@@ -4,7 +4,7 @@ import { makeApp, step } from "../src/app.js";
 import { handleUpdate } from "../src/bot.js";
 import { discoverStep } from "../src/discover.js";
 import { regionCsv, summaryCsv } from "../src/export.js";
-import { measureChannel, metrics, verifyRefs } from "../src/measure.js";
+import { botStep, measureChannel, metrics, verifyRefs } from "../src/measure.js";
 import { MTError } from "../src/mt.js";
 import { DAY, now } from "../src/util.js";
 import { cbq, FakeTelegram, FakeTme, makeEnv, makeFetch, msg } from "./helpers.js";
@@ -627,4 +627,55 @@ test("xizmatlar jadvali: eski «Reklama tarqatish» varag'i olinadi, «Holat» j
   calls.length = 0;
   await syncSvcSheet(app);
   assert.equal(calls.filter((c) => c[1] === "X1:batchUpdate").length, 0); // varaq bir marta olinadi
+});
+
+test("kino botlar: qidiruvda topiladi, tavsifidagi kanal tekshiriladi va xizmat narxi olinadi", async () => {
+  const { app, tme, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  // qidiruv botlarni ham qaytaradi
+  const mt = new FakeMT();
+  app.mt = mt;
+  mt.result = Object.assign([{ username: "world_kino", title: "World kino", subs: 100 }], { bots: ["worldkino_bot", "nikleyr_kino_bot"] });
+  await app.db.run("UPDATE keywords SET last_run=? WHERE kind<>'kino'", now());
+  await app.db.set("mt_ops", 1); // keyingi amal — 2: kino so'zlari navbati
+  const r = await discoverStep(app);
+  assert.equal(r.op, "search");
+  assert.ok((await app.db.one("SELECT kind FROM keywords WHERE q=?", r.arg)).kind === "kino");
+  assert.equal((await app.db.one("SELECT COUNT(*) AS n FROM bots")).n, 2);
+  // bot tavsifi: egasining kanali va reklama admini
+  tme.bots.nikleyr_kino_bot = { title: "Qasoskorlar: qiyomat kuni", html: 'Eng zor filmlar❤️<br/>Reklama uchun <a href="https://t.me/admim_s">@admim_s</a><br/>Kanal: <a href="https://t.me/sulton_xizmat">t.me/sulton_xizmat</a>' };
+  tme.bots.worldkino_bot = { title: "World kino", html: "Kino kodini yuboring" };
+  await botStep(app, 5);
+  const b = await app.db.one("SELECT * FROM bots WHERE username='nikleyr_kino_bot'");
+  assert.equal(b.refs, 2);
+  assert.match(b.about, /Reklama uchun @admim_s/);
+  // getChat: sulton_xizmat — kanal, admim_s — odam
+  tg.channels.add("sulton_xizmat");
+  await verifyRefs(app, 10);
+  const ch = await app.db.one("SELECT source FROM channels WHERE username='sulton_xizmat'");
+  assert.equal(ch.source, "kinobot");
+  assert.equal(await app.db.one("SELECT 1 FROM channels WHERE username='admim_s'"), null);
+  // kanalda odam qo'shish narxi bor → xizmatlar ro'yxatida
+  const c = tme.add("sulton_xizmat", { title: "Admin", subs: 570 });
+  c.posts.push({ id: 9, text: "Kino botimiz orqali jonli odam\nSoni va zayafka qo'shib beramiz\n\nMinimum 500ta obunachi\n\n100 ta jonli uchun 12ming so'm\n100 ta zayafka orqali 8 ming so'm\n\nMurojaat uchun admin @sultonmurod_qosimov", date: now() - DAY, views: 600 });
+  const m = await measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username='sulton_xizmat'"));
+  assert.equal(m.isSvc, 1);
+  await handleUpdate(app, cbq(7, "sv"));
+  assert.match(tg.last().text, /80 000 so'm — @sulton_xizmat/);
+  assert.match(tg.last().text, /Kino botlar: 2 ta topildi, 2 tasining tavsifi o'qildi/);
+});
+
+test("kino kanal o'z botini ko'rsatadi; botni qo'lda yuborish ham mumkin", async () => {
+  const { app, tme, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  const k = tme.add("uzbek_kino_hd", { title: "Uzbek kino HD", about: "Kino kodlari: @UzMoviBot", subs: 5000 });
+  for (let i = 1; i <= 5; i++) k.posts.push({ id: i, text: `Kino kodi: ${100 + i}. Botimiz: @kodli_kino_bot`, date: now() - i * 3600 });
+  await app.db.addCandidates(["uzbek_kino_hd"], "qidiruv");
+  await measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username='uzbek_kino_hd'"));
+  const names = (await app.db.all("SELECT username FROM bots ORDER BY username")).map((r) => r.username);
+  assert.deepEqual(names, ["kodli_kino_bot", "uzmovibot"]);
+  await handleUpdate(app, msg(7, "@World_Kino_Bot"));
+  assert.match(tg.last().text, /1 ta bot qabul qilindi/);
+  assert.ok(await app.db.one("SELECT 1 FROM bots WHERE username='world_kino_bot'"));
+  assert.equal(await app.db.one("SELECT 1 FROM channels WHERE username='world_kino_bot'"), null);
 });
