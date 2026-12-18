@@ -18,7 +18,9 @@ export async function nextOp(db, counter) {
     const tags = db.get("hashtags") || [];
     if (tags.length) return { op: "hashtag", arg: tags[Math.floor(counter / 6) % tags.length] };
   }
-  const kw = await db.one("SELECT q FROM keywords WHERE last_run<? ORDER BY custom DESC, last_run, rowid LIMIT 1", now() - KEYWORD_REPEAT);
+  // viloyatlar navbatma-navbat: har viloyatning 1-so'zi, keyin 2-so'zi va h.k. — bitta viloyat (yoki umumiy so'zlar) boshqalarni kutdirib qo'ymaydi
+  const kw = await db.one(`SELECT q FROM (SELECT q, custom, last_run, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY last_run, rowid) AS rn
+    FROM keywords WHERE last_run<?) ORDER BY custom DESC, rn, last_run, kind LIMIT 1`, now() - KEYWORD_REPEAT);
   if (kw) return { op: "search", arg: kw.q };
   const ch = await db.one("SELECT username FROM channels WHERE is_job=1 AND closed=0 AND recs_at<? ORDER BY ppd DESC LIMIT 1", now() - RECS_REPEAT);
   if (ch) return { op: "recs", arg: ch.username };

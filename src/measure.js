@@ -76,7 +76,8 @@ export async function measureChannel(app, row) {
   const job = jobScore({ title: info.title || "", about: info.about || "", username: u, posts });
   const m = metrics(posts, info.subs, covered, t);
   let region = row.region;
-  if (!row.region_manual) region = regionOf({ title: info.title || "", about: info.about || "", username: u, posts: texts.slice(-30) }).region;
+  // viloyat faqat ish kanallari uchun aniqlanadi (boshqalar jadvalga tushmaydi)
+  if (!row.region_manual) region = !job.isJob ? null : regionOf({ title: info.title || "", about: info.about || "", username: u, posts: texts.slice(-30) }).region;
   const contacts = contactsIn(info.about, u);
   const admin = [...contacts.users.slice(0, 3), ...contacts.phones.slice(0, 2)].join(", ") || null;
   let original = row.original ?? null;
