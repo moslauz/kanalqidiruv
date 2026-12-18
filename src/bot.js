@@ -1,0 +1,318 @@
+// Boshqaruv boti: holat, jadval, Telegram profilni ulash, kanal qo'shish, kanal kartasi, kalit so'zlar.
+import { ensureSetup } from "./app.js";
+import { STATUSES, TAB_SLUGS, tabTitle } from "./export.js";
+import { MTError } from "./mt.js";
+import { REGIONS, TABS, rname } from "./regions.js";
+import { kb } from "./tg.js";
+import { DAY, esc, fmtDate, fmtNum, now } from "./util.js";
+
+const SECRET_NOTE = "Xabaringiz darhol o'chiriladi va hech kimga ko'rinmaydi.";
+
+function mainKb(db) {
+  return kb([
+    [["📊 Holat", "h"], ["📄 Jadval", "sh"]],
+    [["🔑 Profil", "pf"], ["🔤 Kalit so'zlar", "kw"]],
+    [["➕ Kanal qo'shish", "add"], ["🔎 Kanal kartasi", "card"]],
+    [[db.get("paused") ? "▶️ Davom ettirish" : "⏸ To'xtatish", "pause"]],
+  ]);
+}
+const backKb = (to = "m") => kb([[["⬅️ Orqaga", to]]]);
+
+class Ctx {
+  constructor(app, update) {
+    this.app = app; this.db = app.db; this.bot = app.bot; this.update = update;
+    this.msg = update.message || update.callback_query?.message;
+    this.chatId = this.msg?.chat?.id;
+    this.fromId = (update.message || update.callback_query)?.from?.id;
+    this.cb = update.callback_query || null;
+  }
+  async show(text, markup) {
+    if (this.cb) {
+      try {
+        return await this.bot.call("editMessageText", { chat_id: this.chatId, message_id: this.msg.message_id, text, parse_mode: "HTML", reply_markup: markup, link_preview_options: { is_disabled: true } });
+      } catch (e) { if (/not modified/i.test(e.message)) return; }
+    }
+    return this.bot.send(this.chatId, text, { reply_markup: markup });
+  }
+  reply(text, markup) { return this.bot.send(this.chatId, text, markup ? { reply_markup: markup } : {}); }
+  async answer(text = "") { if (this.cb) { try { await this.bot.call("answerCallbackQuery", { callback_query_id: this.cb.id, text }); } catch { /* */ } } }
+  async deleteIncoming() { try { await this.bot.call("deleteMessage", { chat_id: this.chatId, message_id: this.update.message.message_id }); } catch { /* */ } }
+  ask(action, text, extra = {}) { return this.db.setState(this.chatId, { action, ...extra }).then(() => this.reply(text + "\n\n<i>Bekor qilish: /cancel</i>")); }
+}
+
+export async function handleUpdate(app, update) {
+  const ctx = new Ctx(app, update);
+  if (!ctx.chatId || ctx.msg?.chat?.type !== "private") return;
+  await ensureSetup(app);
+  const admin = app.db.get("admin_id");
+  const text = update.message?.text || "";
+  if (!admin) {
+    const code = /^\/start\s+(\S+)/.exec(text)?.[1];
+    if (code && app.db.get("claim_code") && code === app.db.get("claim_code")) {
+      await app.db.set("admin_id", ctx.fromId);
+      await app.db.set("claim_code", null);
+      return ctx.reply("✅ Siz bot egasisiz. Endi bot faqat sizga bo'ysunadi.", mainKb(app.db));
+    }
+    return ctx.reply("Bu bot shaxsiy.");
+  }
+  if (String(ctx.fromId) !== String(admin)) return ctx.cb ? ctx.answer("Ruxsat yo'q") : null;
+
+  if (ctx.cb) {
+    await ctx.answer();
+    return onCallback(ctx, ctx.cb.data || "");
+  }
+  if (text === "/cancel") { await app.db.setState(ctx.chatId, null); return ctx.reply("Bekor qilindi.", mainKb(app.db)); }
+  if (text.startsWith("/start") || text === "/menu") { await app.db.setState(ctx.chatId, null); return menu(ctx); }
+  const st = await app.db.state(ctx.chatId);
+  if (st && INPUTS[st.action]) return INPUTS[st.action](ctx, st, update.message);
+  // holatsiz: kanal havolasi yoki uzatilgan post — kanal qo'shish deb qabul qilamiz
+  return addChannels(ctx, update.message);
+}
+
+function menu(ctx) {
+  return ctx.show("🔍 <b>Kanal qidiruv</b>\nO'zbekiston bo'yicha ish/vakansiya kanallarini topadi, faolligini o'lchaydi va Google Sheets'ga yozadi.", mainKb(ctx.db));
+}
+
+// ---------------------------------------------------------------- tugmalar
+async function onCallback(ctx, data) {
+  const [key, ...args] = data.split(":");
+  switch (key) {
+    case "m": await ctx.db.setState(ctx.chatId, null); return menu(ctx);
+    case "h": return statusView(ctx);
+    case "sh": return sheetView(ctx);
+    case "pf": return profileView(ctx);
+    case "pfc": return ctx.ask("mt_api_id", "🔑 <b>1/4.</b> Zaxira profil uchun <b>api id</b> ni yuboring (faqat raqamlar).\nUni my.telegram.org → API development tools sahifasidan olasiz.\n" + SECRET_NOTE);
+    case "pfx": return ctx.show("Profil uzilsinmi? Qidiruv to'xtaydi.", kb([[["✅ Ha, uzish", "pfxy"], ["❌ Yo'q", "pf"]]]));
+    case "pfxy": await ctx.app.mt.logout(); return profileView(ctx, "🔌 Profil uzildi.");
+    case "kw": return keywordsView(ctx);
+    case "kwa": return ctx.ask("kw_add", "🔤 Qidiriladigan so'zlarni yuboring — har birini yangi qatorda. Ular navbatda birinchi turadi.");
+    case "add": return ctx.ask("ch_add", "➕ Kanal havolalari yoki @username'larini yuboring (bir xabarda bir nechta bo'lishi mumkin) yoki kanaldan postni uzating.");
+    case "card": return ctx.ask("card", "🔎 Kanal @username'ini yoki havolasini yuboring.");
+    case "st": {
+      const [u, code] = args;
+      if (STATUSES[code]) await ctx.db.run("UPDATE channels SET status=? WHERE username=?", code, u);
+      return cardView(ctx, u);
+    }
+    case "rgp": return ctx.show(`📍 @${esc(args[0])} qaysi viloyatga tegishli?`, kb([...grid(TABS, (r) => [r.name, `rg:${args[0]}:${r.slug}`]), [["🤖 Avtomatik aniqlansin", `rg:${args[0]}:auto`]], [["⬅️ Orqaga", `cd:${args[0]}`]]]));
+    case "rg": {
+      const [u, slug] = args;
+      if (slug === "auto") await ctx.db.run("UPDATE channels SET region_manual=0, next_check=0 WHERE username=?", u);
+      else await ctx.db.run("UPDATE channels SET region=?, region_manual=1 WHERE username=?", slug, u);
+      return cardView(ctx, u, slug === "auto" ? "Viloyat keyingi o'lchashda aniqlanadi." : "✅ Viloyat saqlandi.");
+    }
+    case "re": await ctx.db.run("UPDATE channels SET next_check=0 WHERE username=?", args[0]); return cardView(ctx, args[0], "🔄 1–2 daqiqada qayta o'lchanadi.");
+    case "cd": return cardView(ctx, args[0]);
+    case "pause": await ctx.db.set("paused", !ctx.db.get("paused")); return menu(ctx);
+    default: return menu(ctx);
+  }
+}
+
+function grid(items, fn, cols = 2) {
+  const rows = [];
+  for (let i = 0; i < items.length; i += cols) rows.push(items.slice(i, i + cols).map(fn));
+  return rows;
+}
+
+// ---------------------------------------------------------------- ekranlar
+async function statusView(ctx) {
+  const { db } = ctx;
+  const t = now();
+  const tot = await db.one(`SELECT COUNT(*) AS n, SUM(CASE WHEN checked_at IS NOT NULL THEN 1 ELSE 0 END) AS checked,
+    SUM(CASE WHEN is_job=1 AND closed=0 THEN 1 ELSE 0 END) AS jobs, SUM(CASE WHEN next_check<=? THEN 1 ELSE 0 END) AS due,
+    SUM(CASE WHEN found_at>=? THEN 1 ELSE 0 END) AS today FROM channels`, t, t - DAY);
+  const per = await db.all("SELECT region, COUNT(*) AS n FROM channels WHERE is_job=1 AND closed=0 GROUP BY region ORDER BY n DESC");
+  const kw = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) AS done FROM keywords");
+  const me = db.get("mt_me");
+  const last = db.get("mt_last");
+  const skip = Number(db.get("mt_skip_until") || 0);
+  const lines = [
+    "📊 <b>Holat</b>", "",
+    `Topilgan kanallar: <b>${fmtNum(tot.n || 0)}</b> (oxirgi 24 soatda +${fmtNum(tot.today || 0)})`,
+    `Tekshirilgan: ${fmtNum(tot.checked || 0)} · navbatda: ${fmtNum(tot.due || 0)}`,
+    `Ish/vakansiya kanallari: <b>${fmtNum(tot.jobs || 0)}</b>`, "",
+    per.length ? per.map((r) => `• ${esc(rname(r.region))}: ${r.n}`).join("\n") : "<i>Hali ish kanali topilmadi.</i>", "",
+    `🔤 Kalit so'zlar: ${kw.done || 0} / ${kw.n || 0} qidirildi`,
+    `🔑 Profil: ${me ? `ulangan (${esc(me.name || "")}${me.username ? " @" + esc(me.username) : ""})` : "ulanmagan — Telegram qidiruvi ishlamayapti"}`,
+  ];
+  if (last?.op && last.op !== "-") {
+    const name = { search: "qidiruv", recs: "o'xshash kanallar", chatlist: "papka", hashtag: "heshteg" }[last.op] || last.op;
+    lines.push(`Oxirgi amal: ${name} «${esc(last.arg || "")}» — ${last.error ? "❌ " + esc(last.error) : `${last.found} ta kanal, ${last.added} ta yangi`} (${fmtDate(last.at, true)})`);
+  }
+  if (skip > t) lines.push(`⏳ Telegram cheklovi: qidiruv ${fmtDate(skip, true)} da davom etadi.`);
+  if (db.get("paused")) lines.push("⏸ Bot to'xtatilgan.");
+  return ctx.show(lines.join("\n"), kb([[["🔄 Yangilash", "h"]], [["⬅️ Orqaga", "m"]]]));
+}
+
+async function sheetView(ctx) {
+  const { db } = ctx;
+  const url = db.get("sheet_url");
+  const base = `${ctx.app.env.PUBLIC_URL}/csv`;
+  const key = db.get("export_key");
+  const lines = ["📄 <b>Jadval</b>", ""];
+  if (url) lines.push(`Google Sheets: ${esc(url)}`, "", "Jadval har bir varaqni taxminan soatda bir marta o'zi yangilaydi.");
+  else lines.push("Google Sheets jadvali hali ulanmagan.");
+  lines.push("", "Varaqlar uchun ma'lumot manzillari (IMPORTDATA):");
+  for (const s of TAB_SLUGS) lines.push(`• ${esc(tabTitle(s))}: <code>${esc(`${base}/${s}?k=${key}`)}</code>`);
+  return ctx.show(lines.join("\n"), backKb());
+}
+
+async function profileView(ctx, note = "") {
+  const { db } = ctx;
+  const me = db.get("mt_me");
+  const err = db.get("mt_error");
+  const lines = ["🔑 <b>Telegram profil</b> (kanallarni qidirish uchun)", ""];
+  if (me && db.get("mt_session")) {
+    lines.push(`Ulangan: <b>${esc(me.name || "")}</b>${me.username ? " @" + esc(me.username) : ""}`, `Raqam: ${esc(String(db.get("mt_phone") || "").replace(/\d(?=\d{4})/g, "•"))}`);
+  } else {
+    lines.push("Profil ulanmagan.", "", "Kerak bo'ladi: zaxira raqamli Telegram profil, uning api id va api hash'i (my.telegram.org), kirish kodi.",
+      "Asosiy profilingizni ishlatmang: Telegram tez-tez qidiruv uchun profilni vaqtincha cheklashi mumkin.");
+  }
+  if (err?.message) lines.push("", `Oxirgi xato (${fmtDate(err.at, true)}): ${esc(err.message)}`);
+  if (note) lines.push("", note);
+  const rows = me && db.get("mt_session") ? [[["🔌 Profilni uzish", "pfx"]]] : [[["🔑 Profilni ulash", "pfc"]]];
+  rows.push([["⬅️ Orqaga", "m"]]);
+  return ctx.show(lines.join("\n"), kb(rows));
+}
+
+async function keywordsView(ctx) {
+  const { db } = ctx;
+  const kw = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) AS done, SUM(custom) AS custom FROM keywords");
+  const top = await db.all("SELECT q, found FROM keywords WHERE found>0 ORDER BY found DESC LIMIT 8");
+  const recent = await db.all("SELECT q, found, last_run FROM keywords WHERE last_run>0 ORDER BY last_run DESC LIMIT 5");
+  const lines = [
+    "🔤 <b>Kalit so'zlar</b>", "",
+    `Jami: ${kw.n || 0} (sizniki: ${kw.custom || 0}) · qidirilgan: ${kw.done || 0}`,
+    "Har bir so'z 30 kunda bir qayta qidiriladi.", "",
+    "<b>Eng ko'p yangi kanal bergan:</b>", top.length ? top.map((r) => `• ${esc(r.q)} — ${r.found}`).join("\n") : "—", "",
+    "<b>Oxirgi qidirilganlar:</b>", recent.length ? recent.map((r) => `• ${esc(r.q)} — ${r.found} (${fmtDate(r.last_run, true)})`).join("\n") : "—",
+  ];
+  return ctx.show(lines.join("\n"), kb([[["➕ So'z qo'shish", "kwa"]], [["⬅️ Orqaga", "m"]]]));
+}
+
+async function cardView(ctx, username, note = "") {
+  const c = await ctx.db.one("SELECT * FROM channels WHERE username=?", username);
+  if (!c) return ctx.show(`@${esc(username)} ro'yxatda yo'q.`, backKb());
+  const lines = [
+    `📢 <b>${esc(c.title || c.username)}</b>`, `https://t.me/${esc(c.username)}`, "",
+    `Viloyat: ${esc(rname(c.region))}${c.region_manual ? " (qo'lda)" : ""}`,
+    `Ish kanali: ${c.is_job == null ? "hali tekshirilmagan" : c.is_job ? "ha" : "yo'q"}${c.job_score != null ? ` (vakansiya postlari ${Math.round(c.job_score * 100)}%)` : ""}`,
+    `Kunlik postlar: <b>${c.ppd ?? "—"}</b> · 7 kunda: ${c.posts_7d ?? "—"}`,
+    `O'rtacha ko'rishlar: ${fmtNum(c.avg_views) || "—"} · obunachilar: ${fmtNum(c.subs) || "—"}`,
+    `Oxirgi post: ${fmtDate(c.last_post_at, true) || "—"}`,
+    `Asl manba: ${c.original == null ? "—" : Math.round(c.original * 100) + "%"} · admin: ${esc(c.admin || "—")}`,
+    `Holat: <b>${esc(STATUSES[c.status] || c.status)}</b>`,
+    `Tekshirilgan: ${fmtDate(c.checked_at, true) || "hali yo'q"}${c.err ? ` (xato: ${esc(c.err)})` : ""}`,
+  ];
+  if (note) lines.push("", note);
+  const st = Object.entries(STATUSES).map(([k, v]) => [(c.status === k ? "• " : "") + v, `st:${c.username}:${k}`]);
+  return ctx.show(lines.join("\n"), kb([...grid(st, (x) => x, 3), [["📍 Viloyat", `rgp:${c.username}`], ["🔄 Qayta o'lchash", `re:${c.username}`]], [["⬅️ Menyu", "m"]]]));
+}
+
+// ---------------------------------------------------------------- matn kiritish
+function usernamesFrom(msg) {
+  const out = new Set();
+  const origin = msg.forward_origin?.chat || msg.forward_from_chat;
+  if (origin?.username) out.add(origin.username.toLowerCase());
+  const text = msg.text || msg.caption || "";
+  for (const m of text.matchAll(/(?:https?:\/\/)?(?:t|telegram)\.me\/(?:s\/)?([A-Za-z]\w{3,31})/gi)) if (!/^(addlist|joinchat)$/i.test(m[1])) out.add(m[1].toLowerCase());
+  for (const m of text.matchAll(/(?<![\w@])@([A-Za-z]\w{3,31})\b/g)) out.add(m[1].toLowerCase());
+  const lists = [...text.matchAll(/t\.me\/addlist\/([\w-]{6,})/gi)].map((m) => m[1]);
+  return { users: [...out], lists };
+}
+
+async function addChannels(ctx, msg) {
+  const { users, lists } = usernamesFrom(msg);
+  if (!users.length && !lists.length) return menu(ctx);
+  const added = await ctx.db.addCandidates(users, "qo'lda");
+  if (users.length) await ctx.db.run(`UPDATE channels SET next_check=0 WHERE username IN (${users.map(() => "?").join(",")})`, ...users);
+  await ctx.db.addAddlists(lists);
+  await ctx.db.setState(ctx.chatId, null);
+  const parts = [];
+  if (users.length) parts.push(`✅ ${users.length} ta kanal qabul qilindi (${added} tasi yangi). 1–5 daqiqada o'lchanadi.`);
+  if (lists.length) parts.push(`📁 ${lists.length} ta papka qo'shildi — profil ulangan bo'lsa, ichidagi kanallar olinadi.`);
+  return ctx.reply(parts.join("\n"), kb([[["➕ Yana qo'shish", "add"], ["⬅️ Menyu", "m"]]]));
+}
+
+const INPUTS = {
+  ch_add: (ctx, st, msg) => addChannels(ctx, msg),
+  card: async (ctx, st, msg) => {
+    const { users } = usernamesFrom(msg);
+    if (!users.length) return ctx.reply("@username yoki t.me havolasini yuboring.");
+    await ctx.db.setState(ctx.chatId, null);
+    const c = await ctx.db.one("SELECT username FROM channels WHERE username=?", users[0]);
+    if (!c) {
+      await ctx.db.addCandidates([users[0]], "qo'lda");
+      return ctx.reply(`@${esc(users[0])} ro'yxatda yo'q edi — qo'shildi va 1–5 daqiqada o'lchanadi.`, kb([[["🔎 Kartani ochish", `cd:${users[0]}`]]]));
+    }
+    return cardView(ctx, users[0]);
+  },
+  kw_add: async (ctx, st, msg) => {
+    const words = (msg.text || "").split("\n").map((s) => s.trim()).filter((s) => s.length >= 3 && s.length <= 64);
+    if (!words.length) return ctx.reply("Har bir so'z 3–64 belgidan iborat bo'lsin.");
+    await ctx.db.batch(words.map((w) => ["INSERT INTO keywords(q, kind, custom) VALUES(?, 'qo''lda', 1) ON CONFLICT(q) DO UPDATE SET custom=1, last_run=0", w]));
+    await ctx.db.setState(ctx.chatId, null);
+    return ctx.reply(`✅ ${words.length} ta so'z qo'shildi va navbatning boshiga qo'yildi.`, kb([[["🔤 Kalit so'zlar", "kw"], ["⬅️ Menyu", "m"]]]));
+  },
+  mt_api_id: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    await ctx.deleteIncoming();
+    if (!/^\d{4,12}$/.test(v)) return ctx.reply("api id faqat raqamlardan iborat bo'ladi. Qaytadan yuboring.");
+    await ctx.db.setState(ctx.chatId, { action: "mt_api_hash", apiId: Number(v) });
+    return ctx.reply("🔑 <b>2/4.</b> Endi <b>api hash</b> ni yuboring (32 ta belgi).\n" + SECRET_NOTE);
+  },
+  mt_api_hash: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    await ctx.deleteIncoming();
+    if (!/^[0-9a-f]{32}$/i.test(v)) return ctx.reply("api hash 32 ta belgidan (0-9, a-f) iborat bo'ladi. Qaytadan yuboring.");
+    await ctx.db.setState(ctx.chatId, { action: "mt_phone", apiId: st.apiId, apiHash: v.toLowerCase() });
+    return ctx.reply("🔑 <b>3/4.</b> Zaxira profilning <b>telefon raqamini</b> yuboring, masalan <code>+998901234567</code>.\n" + SECRET_NOTE);
+  },
+  mt_phone: async (ctx, st, msg) => {
+    let v = (msg.text || "").replace(/[^\d+]/g, "");
+    await ctx.deleteIncoming();
+    if (/^\d{9}$/.test(v)) v = "+998" + v;
+    if (!v.startsWith("+")) v = "+" + v;
+    if (!/^\+\d{10,15}$/.test(v)) return ctx.reply("Raqamni xalqaro ko'rinishda yuboring, masalan <code>+998901234567</code>.");
+    try {
+      await ctx.app.mt.sendCode(st.apiId, st.apiHash, v);
+    } catch (e) {
+      await ctx.db.setState(ctx.chatId, null);
+      return ctx.reply(`❌ Kod yuborilmadi: ${esc(e.message)}`, kb([[["🔑 Qaytadan", "pfc"], ["⬅️ Menyu", "m"]]]));
+    }
+    await ctx.db.setState(ctx.chatId, { action: "mt_code" });
+    return ctx.reply("🔑 <b>4/4.</b> Telegram zaxira profilga kirish kodini yubordi.\n\n"
+      + "Kodni <b>chiziqcha bilan</b> yozing, masalan <code>1-2-3-4-5</code>. Kodni o'zgartirmasdan yuborsangiz, Telegram uni bekor qiladi.\n" + SECRET_NOTE);
+  },
+  mt_code: async (ctx, st, msg) => {
+    const code = (msg.text || "").replace(/\D/g, "");
+    await ctx.deleteIncoming();
+    if (!/^\d{5,6}$/.test(code)) return ctx.reply("Kod 5–6 ta raqamdan iborat. Chiziqcha bilan yozing: <code>1-2-3-4-5</code>.");
+    try {
+      const r = await ctx.app.mt.signIn(code);
+      if (r.password) {
+        await ctx.db.setState(ctx.chatId, { action: "mt_password" });
+        return ctx.reply("🔐 Profilda ikki bosqichli parol bor. Parolni yuboring.\n" + SECRET_NOTE);
+      }
+      await ctx.db.setState(ctx.chatId, null);
+      return profileView(ctx, "✅ Profil ulandi. Qidiruv 2–3 daqiqada boshlanadi.");
+    } catch (e) {
+      const again = e instanceof MTError && e.code === "PHONE_CODE_INVALID";
+      if (!again) await ctx.db.setState(ctx.chatId, null);
+      return ctx.reply(`❌ ${esc(e.message)}`, again ? null : kb([[["🔑 Qaytadan", "pfc"], ["⬅️ Menyu", "m"]]]));
+    }
+  },
+  mt_password: async (ctx, st, msg) => {
+    const pw = (msg.text || "").trim();
+    await ctx.deleteIncoming();
+    try {
+      await ctx.app.mt.checkPassword(pw);
+      await ctx.db.setState(ctx.chatId, null);
+      return profileView(ctx, "✅ Profil ulandi. Qidiruv 2–3 daqiqada boshlanadi.");
+    } catch (e) {
+      if (e instanceof MTError && e.code === "PASSWORD_HASH_INVALID") return ctx.reply("❌ Parol noto'g'ri. Qaytadan yuboring.");
+      await ctx.db.setState(ctx.chatId, null);
+      return ctx.reply(`❌ ${esc(e.message)}`, kb([[["🔑 Qaytadan", "pfc"], ["⬅️ Menyu", "m"]]]));
+    }
+  },
+};
+export { REGIONS };

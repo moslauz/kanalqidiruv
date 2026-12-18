@@ -1,0 +1,151 @@
+// Kanalni o'lchash: faollik (kunlik postlar), ko'rishlar, viloyat, ish kanalimi, asl manba ulushi.
+// Ish kanali bo'lsa, postlaridagi boshqa kanallar ham nomzod sifatida qo'shiladi (zanjir usuli).
+import { contactsIn, haramCount, jobScore, langOf } from "./classify.js";
+import { regionOf } from "./regions.js";
+import { fetchChannel, refsIn, TmeError } from "./tme.js";
+import { DAY, now, textKey } from "./util.js";
+
+/** Postlardan ko'rsatkichlar (sof funksiya — testlanadi). */
+export function metrics(posts, subs, covered, t = now()) {
+  const cutoff = t - 7 * DAY;
+  const week = posts.filter((p) => p.date && p.date >= cutoff);
+  let ppd;
+  if (covered || !posts.length) ppd = week.length / 7;
+  else {
+    // 7 kun to'liq ko'rilmadi (juda faol kanal): ko'rilgan davr bo'yicha hisoblaymiz
+    const span = Math.max((t - posts[0].date) / DAY, 0.25);
+    ppd = posts.length / span;
+  }
+  const viewed = week.filter((p) => p.views != null && t - p.date >= 12 * 3600);
+  const vs = (viewed.length ? viewed : posts.filter((p) => p.views != null).slice(0, -1)).map((p) => p.views);
+  const avgViews = vs.length ? Math.round(vs.reduce((a, b) => a + b, 0) / vs.length) : null;
+  const lastPost = posts.reduce((m, p) => Math.max(m, p.date || 0), 0) || null;
+  return {
+    posts_7d: covered ? week.length : Math.round(ppd * 7),
+    ppd: Math.round(ppd * 10) / 10,
+    avg_views: avgViews,
+    engagement: avgViews != null && subs ? Math.round((avgViews / subs) * 1000) / 10 : null,
+    last_post_at: lastPost,
+  };
+}
+
+/** Asl manba ulushi: kanal postlaridan qanchasi boshqa kanalda undan oldin chiqmagan. */
+async function originalShare(db, username, posts) {
+  const own = [];
+  for (const p of posts) {
+    if (!p.date) continue;
+    const k = p.forwarded ? null : textKey(p.text);
+    if (k) own.push([k, p.date]);
+  }
+  const forwarded = posts.filter((p) => p.forwarded).length;
+  const uniq = [...new Map(own).entries()].slice(-80);
+  if (!uniq.length) return forwarded ? 0 : null;
+  await db.batch(uniq.map(([k, ts]) => ["INSERT OR IGNORE INTO post_keys(k, username, ts) VALUES(?, ?, ?)", k, username, ts]));
+  const rows = await db.all(`SELECT k, MIN(ts) AS m FROM post_keys WHERE k IN (${uniq.map(() => "?").join(",")}) AND username<>? GROUP BY k`,
+    ...uniq.map(([k]) => k), username);
+  const earliestElse = new Map(rows.map((r) => [r.k, r.m]));
+  let orig = 0;
+  for (const [k, ts] of uniq) {
+    const m = earliestElse.get(k);
+    if (m == null || ts <= m + 60) orig++;
+  }
+  return Math.round((orig / (uniq.length + forwarded)) * 100) / 100;
+}
+
+/**
+ * Bitta kanalni o'lchaydi va bazani yangilaydi. Qaytaradi: {ok, isJob} yoki {error, kind}.
+ */
+export async function measureChannel(app, row) {
+  const { db } = app;
+  const u = row.username;
+  const t = now();
+  let data;
+  try {
+    data = await fetchChannel(u, { fetchImpl: app.fetch, nowTs: t });
+  } catch (e) {
+    const kind = e instanceof TmeError ? e.kind : "temp";
+    if (kind === "limit") return { error: e.message, kind };
+    const fails = (row.fails || 0) + 1;
+    const next = kind === "missing" ? t + 14 * DAY : t + Math.min(600 * 2 ** fails, DAY);
+    await db.run("UPDATE channels SET fails=?, err=?, closed=?, checked_at=?, next_check=? WHERE username=?",
+      fails, String(e.message || e).slice(0, 200), kind === "missing" ? 1 : row.closed || 0, t, next, u);
+    return { error: e.message, kind };
+  }
+  const { info, posts, covered } = data;
+  const texts = posts.map((p) => p.text).filter(Boolean);
+  const job = jobScore({ title: info.title || "", about: info.about || "", username: u, posts });
+  const m = metrics(posts, info.subs, covered, t);
+  let region = row.region;
+  if (!row.region_manual) region = regionOf({ title: info.title || "", about: info.about || "", username: u, posts: texts.slice(-30) }).region;
+  const contacts = contactsIn(info.about, u);
+  const admin = [...contacts.users.slice(0, 3), ...contacts.phones.slice(0, 2)].join(", ") || null;
+  let original = row.original ?? null;
+  if (job.isJob) {
+    original = await originalShare(db, u, posts.filter((p) => p.date && p.date >= t - 7 * DAY));
+    // zanjir: postlar va tavsifdagi boshqa kanallar, papkalar
+    const users = new Set(), lists = new Set();
+    for (const src of [info.aboutHtml, ...posts.slice(-40).map((p) => p.html)]) {
+      const r = refsIn(src);
+      r.users.forEach((x) => users.add(x));
+      r.addlists.forEach((x) => lists.add(x));
+    }
+    for (const p of posts) if (p.fwdFrom) users.add(p.fwdFrom);
+    users.delete(u);
+    // tavsifdagi admin username'lari kanal emas — ularni nomzodga qo'shmaymiz
+    for (const a of contacts.users) users.delete(a.slice(1).toLowerCase());
+    await db.addRefs([...users].slice(0, 60));
+    await db.addAddlists([...lists].slice(0, 10));
+    if (info.subs != null) {
+      await db.run("INSERT OR REPLACE INTO subs_hist(username, day, subs) VALUES(?, ?, ?)", u, Math.floor(t / DAY), info.subs);
+    }
+  }
+  const hours = Number(app.db.get("recheck_hours")) || 24;
+  const next = job.isJob ? t + hours * 3600 : t + 30 * DAY;
+  await db.run(
+    `UPDATE channels SET title=?, about=?, subs=?, region=?, lang=?, is_job=?, job_score=?, sample=?, posts_7d=?, ppd=?,
+     avg_views=?, engagement=?, last_post_at=?, haram=?, original=?, admin=?, checked_at=?, next_check=?, fails=0, err=NULL, closed=0
+     WHERE username=?`,
+    info.title, (info.about || "").slice(0, 500), info.subs, region, texts.length ? langOf(texts.slice(-20)) : null,
+    job.isJob, job.score, job.sample, m.posts_7d, m.ppd, m.avg_views, m.engagement, m.last_post_at,
+    haramCount(texts.slice(-30)), original, admin, t, next, u);
+  return { ok: true, isJob: job.isJob };
+}
+
+/**
+ * Postlarda tilga olingan nomlarni bot orqali tekshiradi: faqat ochiq kanallar nomzod bo'ladi
+ * (vakansiyadagi ish beruvchi kontaktlari — odamlar — o'tkazib yuboriladi).
+ */
+export async function verifyRefs(app, limit = 10) {
+  const { db, bot } = app;
+  const rows = await db.all("SELECT username FROM refs WHERE kind='pending' ORDER BY at LIMIT ?", limit);
+  const out = { checked: 0, channels: 0 };
+  for (const { username } of rows) {
+    let kind = "other";
+    try {
+      const chat = await bot.call("getChat", { chat_id: "@" + username });
+      if (chat?.type === "channel") kind = "channel";
+    } catch (e) {
+      if (e.code === 429) break;
+      if (e.code === 0) break; // aloqa yo'q — keyinroq
+    }
+    await db.run("UPDATE refs SET kind=?, at=? WHERE username=?", kind, now(), username);
+    if (kind === "channel") { out.channels += await db.addCandidates([username], "zanjir"); }
+    out.checked++;
+  }
+  return out;
+}
+
+/** Navbatdagi kanallarni o'lchaydi. t.me cheklov qo'ysa to'xtaydi. */
+export async function measureStep(app, limit) {
+  const { db } = app;
+  if (now() < Number(db.get("tme_skip_until") || 0)) return { skipped: "t.me cheklovi" };
+  const rows = await db.all("SELECT * FROM channels WHERE next_check<=? ORDER BY next_check, found_at LIMIT ?", now(), limit);
+  const out = { measured: 0, jobs: 0, errors: 0 };
+  for (const row of rows) {
+    const r = await measureChannel(app, row);
+    if (r.kind === "limit") { await db.set("tme_skip_until", now() + 300); out.limited = true; break; }
+    if (r.error) out.errors++;
+    else { out.measured++; out.jobs += r.isJob; }
+  }
+  return out;
+}

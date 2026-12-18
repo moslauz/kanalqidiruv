@@ -1,0 +1,112 @@
+// D1 baza: jadvallar va sozlamalar.
+import { now } from "./util.js";
+
+export const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
+  `CREATE TABLE IF NOT EXISTS channels (
+    username TEXT PRIMARY KEY,
+    title TEXT, about TEXT, subs INTEGER,
+    region TEXT, region_manual INTEGER NOT NULL DEFAULT 0, lang TEXT,
+    is_job INTEGER, job_score REAL, sample INTEGER,
+    posts_7d INTEGER, ppd REAL, avg_views INTEGER, engagement REAL, last_post_at INTEGER,
+    haram INTEGER, original REAL, admin TEXT,
+    status TEXT NOT NULL DEFAULT 'yangi', note TEXT,
+    source TEXT, found_at INTEGER NOT NULL, checked_at INTEGER, next_check INTEGER NOT NULL DEFAULT 0,
+    fails INTEGER NOT NULL DEFAULT 0, err TEXT, closed INTEGER NOT NULL DEFAULT 0, recs_at INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS ch_next ON channels(next_check)`,
+  `CREATE INDEX IF NOT EXISTS ch_region ON channels(is_job, region)`,
+  `CREATE TABLE IF NOT EXISTS subs_hist (username TEXT NOT NULL, day INTEGER NOT NULL, subs INTEGER, PRIMARY KEY (username, day))`,
+  `CREATE TABLE IF NOT EXISTS post_keys (k TEXT NOT NULL, username TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY (k, username))`,
+  `CREATE INDEX IF NOT EXISTS pk_user ON post_keys(username)`,
+  `CREATE TABLE IF NOT EXISTS keywords (q TEXT PRIMARY KEY, kind TEXT NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, found INTEGER NOT NULL DEFAULT 0, runs INTEGER NOT NULL DEFAULT 0, custom INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS addlists (slug TEXT PRIMARY KEY, found_at INTEGER NOT NULL, done_at INTEGER NOT NULL DEFAULT 0, found INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS refs (username TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS refs_kind ON refs(kind)`,
+  `CREATE TABLE IF NOT EXISTS fsm (chat_id INTEGER PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`,
+];
+
+export const DEFAULTS = {
+  admin_id: null,
+  claim_code: null,
+  export_key: null,
+  sheet_url: null,
+  paused: false,
+  measure_batch: 3,       // har 30 soniyada nechta kanal o'lchanadi
+  recheck_hours: 24,      // ish kanallari qayta o'lchanishi
+  mt_interval_sec: 150,   // Telegram qidiruvi so'rovlari orasidagi vaqt
+  mt_skip_until: 0,
+  mt_session: null, mt_api_id: null, mt_api_hash: null, mt_phone: null, mt_me: null,
+  mt_last: null, mt_error: null,
+  hashtags: ["vakansiya", "vakansiyalar", "ish", "ishbor", "ish_bor", "ishelonlari", "rabota", "работа", "вакансия", "вакансии", "ishchi_kerak", "xodim_kerak"],
+};
+
+export class DB {
+  constructor(d1) {
+    this.d1 = d1;
+    this.settings = null;
+  }
+
+  async all(sql, ...p) { return (await this.d1.prepare(sql).bind(...p).all()).results || []; }
+  async one(sql, ...p) { return (await this.d1.prepare(sql).bind(...p).first()) ?? null; }
+  async run(sql, ...p) { return this.d1.prepare(sql).bind(...p).run(); }
+  async batch(stmts) {
+    for (let i = 0; i < stmts.length; i += 50) {
+      const part = stmts.slice(i, i + 50);
+      if (part.length) await this.d1.batch(part.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
+    }
+  }
+
+  async migrate() {
+    await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
+  }
+
+  async load() {
+    if (this.settings) return;
+    this.settings = {};
+    for (const r of await this.all("SELECT key, value FROM settings")) {
+      try { this.settings[r.key] = JSON.parse(r.value); } catch { /* buzilgan qiymat */ }
+    }
+  }
+  get(key) { return key in (this.settings || {}) ? this.settings[key] : DEFAULTS[key]; }
+  async set(key, value) {
+    (this.settings ||= {})[key] = value;
+    await this.run("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, JSON.stringify(value));
+  }
+
+  /** Yangi nomzod kanallar (bor bo'lsa — o'zgarmaydi). Qo'shilganlar sonini qaytaradi. */
+  async addCandidates(usernames, source) {
+    const list = [...new Set(usernames.map((u) => String(u || "").toLowerCase().replace(/^@/, "")).filter((u) => /^[a-z]\w{3,31}$/.test(u)))];
+    if (!list.length) return 0;
+    let added = 0;
+    for (let i = 0; i < list.length; i += 50) {
+      const part = list.slice(i, i + 50);
+      const res = await this.d1.batch(part.map((u) => this.d1.prepare(
+        "INSERT OR IGNORE INTO channels(username, source, found_at, next_check) VALUES(?, ?, ?, 0)").bind(u, source, now())));
+      for (const r of res) added += r.meta?.changes || 0;
+    }
+    return added;
+  }
+
+  /** Postlarda tilga olingan nomlar: kanalmi yoki odammi — keyin bot orqali tekshiriladi. */
+  async addRefs(usernames) {
+    const list = [...new Set(usernames.map((u) => String(u || "").toLowerCase()).filter((u) => /^[a-z]\w{3,31}$/.test(u)))];
+    if (!list.length) return;
+    await this.batch(list.map((u) => ["INSERT OR IGNORE INTO refs(username, at) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM channels WHERE username=?)", u, now(), u]));
+  }
+
+  async addAddlists(slugs) {
+    if (!slugs.length) return;
+    await this.batch(slugs.map((s) => ["INSERT OR IGNORE INTO addlists(slug, found_at) VALUES(?, ?)", s, now()]));
+  }
+
+  // ------------------------------------------------------------- holat (FSM)
+  async state(chatId) {
+    const r = await this.one("SELECT data FROM fsm WHERE chat_id=?", chatId);
+    return r ? JSON.parse(r.data) : null;
+  }
+  async setState(chatId, data) {
+    if (!data) return this.run("DELETE FROM fsm WHERE chat_id=?", chatId);
+    return this.run("INSERT INTO fsm(chat_id, data, at) VALUES(?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET data=excluded.data, at=excluded.at",
+      chatId, JSON.stringify(data), now());
+  }
+}
