@@ -3,6 +3,7 @@ import { ensureSetup, makeApp, randomCode, step } from "./app.js";
 import { handleUpdate } from "./bot.js";
 import { regionCsv, summaryCsv, TAB_SLUGS } from "./export.js";
 import { oauthCallback } from "./gsheets.js";
+import { sourcesApi } from "./sources.js";
 export { Scheduler } from "./scheduler.js";
 
 export async function webhookSecret(token) {
@@ -38,6 +39,14 @@ export default {
       if (url.searchParams.get("k") !== app.db.get("export_key") || !TAB_SLUGS.includes(m[1])) return new Response("not found", { status: 404 });
       const body = m[1] === "umumiy" ? await summaryCsv(app.db) : await regionCsv(app.db, m[1]);
       return new Response(body, { headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "max-age=300" } });
+    }
+    if (url.pathname === "/api/sources" && req.method === "POST") {
+      const app = await makeApp(env);
+      const key = app.db.get("export_key");
+      if (!key || req.headers.get("X-Key") !== key) return new Response("forbidden", { status: 403 });
+      let body = {};
+      try { body = await req.json(); } catch { /* bo'sh */ }
+      return Response.json(await sourcesApi(app, body));
     }
     if (url.pathname === "/oauth/google" && req.method === "GET") return oauthCallback(await makeApp(env), url, (p) => ctx.waitUntil(p));
     if (url.pathname === "/") return new Response("Kanal qidiruv bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });

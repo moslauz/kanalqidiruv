@@ -92,7 +92,7 @@ async function onCallback(ctx, data) {
     case "card": return ctx.ask("card", "🔎 Kanal @username'ini yoki havolasini yuboring.");
     case "st": {
       const [u, code] = args;
-      if (STATUSES[code]) await ctx.db.run("UPDATE channels SET status=? WHERE username=?", code, u);
+      if (STATUSES[code]) await ctx.db.run("UPDATE channels SET status=?, status_at=? WHERE username=?", code, now(), u);
       return cardView(ctx, u);
     }
     case "rgp": return ctx.show(`📍 @${esc(args[0])} qaysi viloyatga tegishli?`, kb([...grid(TABS, (r) => [r.name, `rg:${args[0]}:${r.slug}`]), [["🤖 Avtomatik aniqlansin", `rg:${args[0]}:auto`]], [["⬅️ Orqaga", `cd:${args[0]}`]]]));

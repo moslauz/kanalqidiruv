@@ -31,6 +31,7 @@ export function channelRow(c, i, old) {
   const flags = [];
   if (c.closed) flags.push("yopiq/o'chirilgan");
   else if (!c.last_post_at || t - c.last_post_at > 30 * DAY) flags.push("o'lik (30 kundan beri post yo'q)");
+  if (c.in_source) flags.push("📡 tezz ish manbasi");
   return [
     i + 1, txt(c.title || c.username), `https://t.me/${c.username}`, r1(c.ppd), c.posts_7d ?? "", fmtDate(c.last_post_at),
     c.avg_views ?? "", r1(c.engagement), c.subs ?? "", old && c.subs != null ? c.subs - old.subs : "",

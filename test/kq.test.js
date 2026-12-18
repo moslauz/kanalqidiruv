@@ -270,6 +270,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
       const body = init.body ? JSON.parse(init.body) : {};
       g.calls.push(["sheets", u.pathname.split("/").pop(), body]);
       if (g.missing) { g.missing = false; return Response.json({ error: { message: "not found" } }, { status: 404 }); }
+      if (u.pathname.endsWith("values:batchGet")) return Response.json({ valueRanges: g.sheetValues || [] });
       if (u.pathname === "/v4/spreadsheets") return Response.json({ spreadsheetId: "S1", spreadsheetUrl: "https://docs.google.com/spreadsheets/d/S1/edit" });
       return Response.json({});
     }
@@ -327,7 +328,18 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   // har soatda: vaqti kelmagan — o'tkaziladi; kelganda yangilanadi
   assert.equal((await sheetStep(app2)).skipped, "vaqti emas");
   await app2.db.set("sheet_synced", now() - 3601);
-  assert.equal((await sheetStep(app2)).synced, true);
+  // xodim jadvalda «Holat» ni o'zgartirgan — bazaga o'tadi
+  g.sheetValues = [{ values: [["№", "Kanal", "Havola", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "Holat"], ["1", "Toshkent ish", "https://t.me/toshkent_ish", "", "", "", "", "", "", "", "", "", "", "", "Kelishildi"]] }];
+  const r1 = await sheetStep(app2);
+  assert.equal(r1.synced, true);
+  assert.equal(r1.pulled, 1);
+  assert.equal((await app2.db.one("SELECT status FROM channels WHERE username='toshkent_ish'")).status, "kelishildi");
+  // botda keyinroq o'zgartirilsa — jadvaldagi eski qiymat ustidan yozmaydi
+  await app2.db.run("UPDATE channels SET status='rad', status_at=? WHERE username='toshkent_ish'", now() + 5);
+  await app2.db.set("sheet_synced", now() - 3601);
+  assert.equal((await sheetStep(app2)).pulled, 0);
+  assert.equal((await app2.db.one("SELECT status FROM channels WHERE username='toshkent_ish'")).status, "rad");
+  g.sheetValues = [];
 
   // jadval o'chirilgan bo'lsa — yangisi yaratiladi
   g.missing = true;
@@ -342,4 +354,28 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   assert.equal(app2.db.get("g_refresh"), null);
   assert.ok(tg.sent(7).some((m) => /Google uzildi/.test(m.body.text)));
   assert.equal((await sheetStep(app2)).skipped, "Google ulanmagan");
+});
+
+test("tezz_ishbot uchun manbalar: faqat yaroqli kanallar, rad etilganlar alohida", async () => {
+  const { app, tme } = await setup();
+  const t = now();
+  const ins = (u, o) => app.db.run(`INSERT INTO channels(username, title, region, is_job, closed, ppd, last_post_at, original, sample, haram, status, found_at, source)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'qidiruv')`, u, u, o.region ?? "samarqand", o.is_job ?? 1, o.closed ?? 0, o.ppd ?? 10, o.last ?? t - 3600,
+    o.original ?? 0.9, o.sample ?? 20, o.haram ?? 0, o.status ?? "yangi", t);
+  await ins("yaxshi_kanal", { ppd: 12 });
+  await ins("sust_kanal", { ppd: 1 });
+  await ins("eski_kanal", { last: t - 5 * DAY });
+  await ins("kochiruvchi", { original: 0.2 });
+  await ins("xarom_kop", { haram: 3 });
+  await ins("rad_kanal", { status: "rad" });
+  await ins("noma_kanal", { region: "noma" });
+  await ins("butun_kanal", { region: "butun", ppd: 20 });
+  const { sourcesApi } = await import("../src/sources.js");
+  const r = await sourcesApi(app, { sources: ["@Yaxshi_Kanal", "boshqa"] });
+  assert.deepEqual(r.channels.map((c) => c.username), ["butun_kanal", "yaxshi_kanal"]);
+  assert.deepEqual(r.rad, ["rad_kanal"]);
+  assert.equal((await app.db.one("SELECT in_source FROM channels WHERE username='yaxshi_kanal'")).in_source, 1);
+  const { regionRows } = await import("../src/export.js");
+  const rows = await regionRows(app.db, "samarqand");
+  assert.ok(rows.some((row) => row[2] === "https://t.me/yaxshi_kanal" && /tezz ish manbasi/.test(row[17])));
 });

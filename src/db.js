@@ -58,6 +58,9 @@ export class DB {
 
   async migrate() {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
+    for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0"]) {
+      try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
+    }
   }
 
   async load() {

@@ -8,7 +8,7 @@ import { MT } from "./mt.js";
 import { Bot } from "./tg.js";
 import { now } from "./util.js";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   const db = new DB(env.DB);

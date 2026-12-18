@@ -1,6 +1,6 @@
 // Google Sheets: botdan Google hisobini ulash (OAuth), jadvalni yaratish va har soatda yangilash.
 // Ruxsat faqat "drive.file": bot faqat o'zi yaratgan fayllarni ko'radi va o'zgartiradi.
-import { allTabs } from "./export.js";
+import { allTabs, HEADER, STATUSES } from "./export.js";
 import { now } from "./util.js";
 
 export const SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -86,6 +86,12 @@ export async function createSheet(app) {
   tabs.forEach((t, i) => {
     requests.push({ repeatCell: { range: { sheetId: i, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.95, blue: 1 }, wrapStrategy: "WRAP" } }, fields: "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)" } });
     const widths = t.slug === "umumiy" ? [200, 110, 150, 150, 320, 250] : COL_WIDTHS;
+    if (t.slug !== "umumiy") {
+      // «Holat» ustuni — tanlash ro'yxati (xodim shu yerda belgilaydi, bot o'qib oladi)
+      const col = HEADER.indexOf("Holat");
+      requests.push({ setDataValidation: { range: { sheetId: i, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
+        rule: { condition: { type: "ONE_OF_LIST", values: Object.values(STATUSES).map((v) => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } });
+    }
     widths.forEach((px, c) => requests.push({ updateDimensionProperties: { range: { sheetId: i, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
   });
   await api(app, "POST", `${SHEETS}/${d.spreadsheetId}:batchUpdate`, { requests });
@@ -96,6 +102,38 @@ export async function createSheet(app) {
 }
 
 const q = (title) => `'${title.replace(/'/g, "''")}'`;
+
+/** Jadvalda xodim o'zgartirgan «Holat» qiymatlarini bazaga o'qib oladi (yozishdan oldin, aks holda yo'qolardi). */
+export async function pullStatuses(app, id, tabs) {
+  const regionTabs = tabs.filter((t) => t.slug !== "umumiy");
+  if (!regionTabs.length) return 0;
+  const p = new URLSearchParams();
+  for (const t of regionTabs) p.append("ranges", `${q(t.title)}!A1:Z`);
+  const d = await api(app, "GET", `${SHEETS}/${id}/values:batchGet?${p}`);
+  const byLabel = new Map(Object.entries(STATUSES).map(([code, label]) => [label.toLowerCase(), code]));
+  for (const code of Object.keys(STATUSES)) byLabel.set(code, code);
+  const lastSync = Number(app.db.get("sheet_synced") || 0);
+  const cur = new Map((await app.db.all("SELECT username, status, status_at FROM channels")).map((r) => [r.username.toLowerCase(), r]));
+  const stmts = [];
+  for (const vr of d.valueRanges || []) {
+    const rows = vr.values || [];
+    if (!rows.length) continue;
+    const head = rows[0].map((h) => String(h).trim());
+    const hi = head.indexOf("Havola"), si = head.indexOf("Holat");
+    if (hi < 0 || si < 0) continue;
+    for (const r of rows.slice(1)) {
+      const m = /t\.me\/(\w+)/i.exec(String(r[hi] || ""));
+      const code = byLabel.get(String(r[si] || "").trim().toLowerCase());
+      if (!m || !code) continue;
+      const c = cur.get(m[1].toLowerCase());
+      // botda keyinroq o'zgartirilgan bo'lsa — bot ustun
+      if (!c || c.status === code || (c.status_at || 0) > lastSync) continue;
+      stmts.push(["UPDATE channels SET status=?, status_at=? WHERE username=?", code, now(), c.username]);
+    }
+  }
+  await app.db.batch(stmts);
+  return stmts.length;
+}
 
 async function writeTabs(app, id, tabs) {
   await api(app, "POST", `${SHEETS}/${id}/values:batchClear`, { ranges: tabs.map((t) => q(t.title)) });
@@ -111,9 +149,10 @@ export async function syncSheet(app) {
   const id = app.db.get("sheet_id");
   try {
     if (!id) return { created: await createSheet(app) };
+    const pulled = await pullStatuses(app, id, await allTabs(app.db));
     await writeTabs(app, id, await allTabs(app.db));
     await app.db.set("g_error", null);
-    return { synced: true };
+    return { synced: true, pulled };
   } catch (e) {
     if (e instanceof GError && e.missing && id) {
       await app.db.set("sheet_id", null);
