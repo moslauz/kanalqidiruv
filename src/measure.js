@@ -1,8 +1,9 @@
 // Kanalni o'lchash: faollik (kunlik postlar), ko'rishlar, viloyat, ish kanalimi, asl manba ulushi.
 // Ish kanali bo'lsa, postlaridagi boshqa kanallar ham nomzod sifatida qo'shiladi (zanjir usuli).
 import { contactsIn, haramCount, jobScore, langOf } from "./classify.js";
+import { saveOffers } from "./offers.js";
 import { regionOf } from "./regions.js";
-import { fetchChannel, refsIn, TmeError } from "./tme.js";
+import { fetchChannel, fetchPage, refsIn, TmeError } from "./tme.js";
 import { DAY, now, textKey } from "./util.js";
 
 /** Postlardan ko'rsatkichlar (sof funksiya — testlanadi). */
@@ -27,6 +28,15 @@ export function metrics(posts, subs, covered, t = now()) {
     engagement: avgViews != null && subs ? Math.round((avgViews / subs) * 1000) / 10 : null,
     last_post_at: lastPost,
   };
+}
+
+/** Kanal o'z postiga bergan havolalar (ko'rilmagan, eskiroq postlar). */
+export function ownPostLinks(u, sources, seen = []) {
+  const have = new Set(seen.map((p) => p.id));
+  const ids = new Set();
+  const re = new RegExp(`(?:t|telegram)\\.me/(?:s/)?${u}/(\\d{1,7})`, "gi");
+  for (const src of sources) for (const m of String(src || "").matchAll(re)) { const id = Number(m[1]); if (!have.has(id)) ids.add(id); }
+  return [...ids].sort((a, b) => b - a);
 }
 
 /** Asl manba ulushi: kanal postlaridan qanchasi boshqa kanalda undan oldin chiqmagan. */
@@ -100,16 +110,33 @@ export async function measureChannel(app, row) {
       await db.run("INSERT OR REPLACE INTO subs_hist(username, day, subs) VALUES(?, ?, ?)", u, Math.floor(t / DAY), info.subs);
     }
   }
+  // ish kanali bo'lmasa — odam qo'shish / reklama xizmati narxlari bormi
+  let isSvc = 0;
+  if (!job.isJob) {
+    try {
+      isSvc = (await saveOffers(db, u, posts)) > 0 ? 1 : 0;
+      // narxlar eski postda bo'lsa: tavsif yoki postlardagi o'z postiga havola (masalan "Narxlar: t.me/kanal/15")
+      if (!isSvc) {
+        const ids = ownPostLinks(u, [info.aboutHtml, info.about, ...posts.slice(-20).map((p) => p.html)], posts);
+        for (const id of ids.slice(0, 2)) {
+          const page = await fetchPage(u, { before: id + 1, fetchImpl: app.fetch });
+          const p = page.posts.filter((x) => x.id === id);
+          if (p.length && (await saveOffers(db, u, p)) > 0) { isSvc = 1; break; }
+        }
+      }
+    } catch { /* narx tahlili o'lchashni to'xtatmasin */ }
+    if (!isSvc) isSvc = (await db.one("SELECT 1 AS x FROM offers WHERE username=? LIMIT 1", u)) ? 1 : 0;
+  }
   const hours = Number(app.db.get("recheck_hours")) || 24;
-  const next = job.isJob ? t + hours * 3600 : t + 30 * DAY;
+  const next = job.isJob || isSvc ? t + hours * 3600 : t + 30 * DAY;
   await db.run(
     `UPDATE channels SET title=?, about=?, subs=?, region=?, lang=?, is_job=?, job_score=?, sample=?, posts_7d=?, ppd=?,
-     avg_views=?, engagement=?, last_post_at=?, haram=?, original=?, admin=?, checked_at=?, next_check=?, fails=0, err=NULL, closed=0
+     avg_views=?, engagement=?, last_post_at=?, haram=?, original=?, admin=?, is_svc=?, checked_at=?, next_check=?, fails=0, err=NULL, closed=0
      WHERE username=?`,
     info.title, (info.about || "").slice(0, 500), info.subs, region, texts.length ? langOf(texts.slice(-20)) : null,
     job.isJob, job.score, job.sample, m.posts_7d, m.ppd, m.avg_views, m.engagement, m.last_post_at,
-    haramCount(texts.slice(-30)), original, admin, t, next, u);
-  return { ok: true, isJob: job.isJob };
+    haramCount(texts.slice(-30)), original, admin, isSvc, t, next, u);
+  return { ok: true, isJob: job.isJob, isSvc };
 }
 
 /**

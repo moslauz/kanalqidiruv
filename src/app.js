@@ -2,13 +2,15 @@
 import { DB } from "./db.js";
 import { discoverStep } from "./discover.js";
 import { sheetStep } from "./gsheets.js";
-import { seedKeywords } from "./keywords.js";
+import { SERVICE, seedKeywords } from "./keywords.js";
 import { measureStep, verifyRefs } from "./measure.js";
 import { MT } from "./mt.js";
+import { svcDigest } from "./offers.js";
+import { svcSheetStep } from "./svcsheet.js";
 import { Bot } from "./tg.js";
 import { now } from "./util.js";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   const db = new DB(env.DB);
@@ -25,8 +27,20 @@ export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
 /** Bazani tayyorlaydi (bir marta). */
 export async function ensureSetup(app) {
   if (app.db.get("schema_v") === SCHEMA_VERSION) return;
+  const prev = Number(app.db.get("schema_v") || 0);
   await app.db.migrate();
   await seedKeywords(app.db);
+  if (prev && prev < 4) {
+    // xizmatlar bo'limi qo'shildi: ilgari «ish kanali emas» deb 30 kunga qoldirilgan reklama kanallari qayta o'lchansin
+    await app.db.run(`UPDATE channels SET next_check=0 WHERE is_job=0 AND (lower(title) LIKE '%reklam%' OR title LIKE '%еклам%' OR title LIKE '%ЕКЛАМ%'
+      OR lower(title) LIKE '%ads%' OR lower(about) LIKE '%reklama%' OR lower(about) LIKE '%obunachi%' OR about LIKE '%еклам%')`);
+  }
+  if (prev && prev < 5) {
+    // reklama tarqatish narxlari kerak emas — faqat odam qo'shish qoladi (kanallar o'zi o'chirilmaydi)
+    await app.db.run("DELETE FROM offers WHERE kind<>'subs'");
+    await app.db.run("UPDATE channels SET is_svc=0 WHERE is_svc=1 AND NOT EXISTS (SELECT 1 FROM offers o WHERE o.username=channels.username)");
+    await app.db.run(`DELETE FROM keywords WHERE kind='xizmat' AND custom=0 AND q NOT IN (${SERVICE.map(() => "?").join(",")})`, ...SERVICE);
+  }
   if (!app.db.get("export_key")) await app.db.set("export_key", randomCode(24));
   await app.db.set("schema_v", SCHEMA_VERSION);
 }
@@ -46,6 +60,8 @@ export async function step(app, n = 0) {
   try { res.refs = await verifyRefs(app, 10); } catch (e) { res.errors.push("tekshirish: " + (e.message || e)); }
   try { res.discover = await discoverStep(app); } catch (e) { res.errors.push("qidiruv: " + (e.message || e)); }
   try { res.sheet = await sheetStep(app); } catch (e) { res.errors.push("jadval: " + (e.message || e)); }
+  try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); }
+  try { res.digest = await svcDigest(app); } catch (e) { res.errors.push("xizmatlar xabari: " + (e.message || e)); }
   if (n % 2880 === 5) {
     // kuniga bir marta: eski yozuvlarni tozalash
     try {

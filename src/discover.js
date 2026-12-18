@@ -14,6 +14,15 @@ export async function nextOp(db, counter) {
     const ch = await db.one("SELECT username FROM channels WHERE is_job=1 AND closed=0 AND recs_at<? ORDER BY ppd DESC LIMIT 1", now() - RECS_REPEAT);
     if (ch) return { op: "recs", arg: ch.username };
   }
+  if (counter % 8 === 6) {
+    // xizmat kanallariga o'xshash kanallar
+    const ch = await db.one("SELECT username FROM channels WHERE is_svc=1 AND closed=0 AND recs_at<? ORDER BY subs DESC LIMIT 1", now() - RECS_REPEAT);
+    if (ch) return { op: "recs", arg: ch.username };
+  }
+  if (counter % 12 === 7) {
+    const tags = db.get("svc_hashtags") || [];
+    if (tags.length) return { op: "hashtag", arg: tags[Math.floor(counter / 12) % tags.length] };
+  }
   if (counter % 6 === 3) {
     const tags = db.get("hashtags") || [];
     if (tags.length) return { op: "hashtag", arg: tags[Math.floor(counter / 6) % tags.length] };

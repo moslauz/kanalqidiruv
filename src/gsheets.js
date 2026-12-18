@@ -60,7 +60,7 @@ async function accessToken(app) {
   return d.access_token;
 }
 
-async function api(app, method, url, body) {
+export async function api(app, method, url, body) {
   const token = await accessToken(app);
   const r = await app.fetch(url, {
     method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,

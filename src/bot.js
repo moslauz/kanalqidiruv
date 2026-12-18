@@ -4,7 +4,9 @@ import { DEFAULT_OFFER, STATUSES } from "./export.js";
 import { authUrl, redirectUri, syncSheet } from "./gsheets.js";
 import { randomCode } from "./app.js";
 import { MTError } from "./mt.js";
+import { fmtMoney, parseOffer, saveOffers, SVC_STATUSES } from "./offers.js";
 import { REGIONS, TABS, rname } from "./regions.js";
+import { latestOffers, syncSvcSheet } from "./svcsheet.js";
 import { kb } from "./tg.js";
 import { DAY, esc, fmtDate, fmtNum, now } from "./util.js";
 
@@ -15,6 +17,7 @@ function mainKb(db) {
     [["📊 Holat", "h"], ["📄 Jadval", "sh"]],
     [["🔑 Profil", "pf"], ["🔤 Kalit so'zlar", "kw"]],
     [["➕ Kanal qo'shish", "add"], ["🔎 Kanal kartasi", "card"]],
+    [["💰 Odam qo'shish narxlari", "sv"]],
     [[db.get("paused") ? "▶️ Davom ettirish" : "⏸ To'xtatish", "pause"]],
   ]);
 }
@@ -130,6 +133,19 @@ async function onCallback(ctx, data) {
     case "offere": return ctx.ask("offer_text", "✏️ Yangi taklif matnini yuboring. <code>{kanal}</code>, <code>{kunlik}</code>, <code>{viloyat}</code> o'rniga kanal ma'lumotlari qo'yiladi.");
     case "offerd": await ctx.db.set("offer_text", null); return sheetView(ctx, "♻️ Standart taklif matni tiklandi. Jadvalda keyingi yangilanishda chiqadi.");
     case "pause": await ctx.db.set("paused", !ctx.db.get("paused")); return menu(ctx);
+    case "sv": return svcView(ctx);
+    case "svs": {
+      if (!ctx.db.get("g_refresh")) return svcView(ctx, "Avval «📄 Jadval» bo'limida Google'ni ulang.");
+      try {
+        const r = await syncSvcSheet(ctx.app);
+        return svcView(ctx, r.created ? "✅ Xizmatlar jadvali yaratildi." : "✅ Jadval yangilandi.");
+      } catch (e) { return svcView(ctx, `❌ ${esc(e.message)}`); }
+    }
+    case "ss": {
+      const [u, code] = args;
+      if (SVC_STATUSES[code]) await ctx.db.run("UPDATE channels SET svc_status=?, svc_status_at=? WHERE username=?", code, now(), u);
+      return cardView(ctx, u);
+    }
     default: return menu(ctx);
   }
 }
@@ -211,6 +227,36 @@ async function sheetView(ctx, note = "") {
   return ctx.show(lines.join("\n"), kb(rows));
 }
 
+const SVC_WARN = "⚠️ Narxlar xizmatlar e'lon qilganidek. Oldindan katta summa to'lamang — avval kichik buyurtma (1000 ta) bilan sinab ko'ring.";
+
+async function svcView(ctx, note = "") {
+  const { db } = ctx;
+  const subs = (await latestOffers(db, "subs")).filter((o) => o.svc_status !== "firibgar" && !o.closed);
+  const n = await db.one("SELECT COUNT(*) AS n FROM channels WHERE is_svc=1");
+  const aud = { yopiq: "yopiq", ochiq: "ochiq" };
+  const lines = ["💰 <b>Odam qo'shish xizmatlari</b> (faqat jonli odam, asosan kino botlar orqali)", "",
+    `Topilgan xizmatlar: <b>${n?.n || 0}</b> · narxlar: ${subs.length}`, ""];
+  if (subs.length) {
+    lines.push("👥 <b>Eng arzon — 1000 ta odam:</b>");
+    for (const o of subs.slice(0, 10)) {
+      lines.push(`• ${fmtMoney(o.price)} — @${esc(o.username)} · ${esc(o.method || "")}${aud[o.audience] ? ` (${aud[o.audience]} kanal)` : ""}${o.warnings ? ` ⚠️ ${esc(o.warnings)}` : ""}`);
+    }
+    lines.push("");
+  }
+  if (!subs.length) lines.push("<i>Hali narx topilmadi. Bot Telegram'dan odam qo'shish xizmatlarini qidiryapti. Bilgan xizmatingiz bo'lsa — narx postini shu botga uzating yoki «➕ Kanal qo'shish» orqali @kanalini yuboring.</i>", "");
+  lines.push(SVC_WARN);
+  const url = db.get("svc_sheet_url");
+  if (url) lines.push("", `Jadval: ${esc(url)}`);
+  const err = db.get("svc_error");
+  if (err?.message) lines.push(`Oxirgi xato (${fmtDate(err.at, true)}): ${esc(err.message)}`);
+  if (note) lines.push("", note);
+  const rows = [];
+  if (url) rows.push([["📄 Jadvalni ochish", url]]);
+  rows.push([[db.get("g_refresh") ? (url ? "🔄 Jadvalni yangilash" : "📄 Jadval yaratish") : "🔗 Google'ni ulash", db.get("g_refresh") ? "svs" : "sh"]]);
+  rows.push([["➕ Xizmat qo'shish", "add"], ["🔄 Yangilash", "sv"]], [["⬅️ Orqaga", "m"]]);
+  return ctx.show(lines.join("\n"), kb(rows));
+}
+
 async function profileView(ctx, note = "") {
   const { db } = ctx;
   const me = db.get("mt_me");
@@ -258,7 +304,18 @@ async function cardView(ctx, username, note = "") {
     `Holat: <b>${esc(STATUSES[c.status] || c.status)}</b>`,
     `Tekshirilgan: ${fmtDate(c.checked_at, true) || "hali yo'q"}${c.err ? ` (xato: ${esc(c.err)})` : ""}`,
   ];
+  if (c.is_svc) {
+    const offers = await ctx.db.all("SELECT * FROM offers WHERE username=? AND kind='subs' ORDER BY post_date DESC LIMIT 6", c.username);
+    lines.push("", `💰 <b>Xizmat narxlari</b> · holat: ${esc(SVC_STATUSES[c.svc_status] || SVC_STATUSES.yangi)}`);
+    for (const o of offers) {
+      lines.push(`• 1000 ta odam: <b>${fmtMoney(o.price)}</b> (${esc(o.method || "")}) — ${esc(o.tiers || "")}`);
+    }
+  }
   if (note) lines.push("", note);
+  if (c.is_svc) {
+    const ss = Object.entries(SVC_STATUSES).map(([k, v]) => [(c.svc_status === k ? "• " : "") + v, `ss:${c.username}:${k}`]);
+    return ctx.show(lines.join("\n"), kb([...grid(ss, (x) => x, 2), [["🔄 Qayta o'lchash", `re:${c.username}`], ["💰 Narxlar", "sv"]], [["⬅️ Menyu", "m"]]]));
+  }
   const st = Object.entries(STATUSES).map(([k, v]) => [(c.status === k ? "• " : "") + v, `st:${c.username}:${k}`]);
   return ctx.show(lines.join("\n"), kb([...grid(st, (x) => x, 3), [["📍 Viloyat", `rgp:${c.username}`], ["🔄 Qayta o'lchash", `re:${c.username}`]], [["⬅️ Menyu", "m"]]]));
 }
@@ -283,6 +340,18 @@ async function addChannels(ctx, msg) {
   await ctx.db.addAddlists(lists);
   await ctx.db.setState(ctx.chatId, null);
   const parts = [];
+  // uzatilgan narx posti: kanal ochiq bo'lmasa ham narxlar shu postdan olinadi
+  const origin = msg.forward_origin?.chat || msg.forward_from_chat;
+  const postText = msg.text || msg.caption || "";
+  if (origin?.username && parseOffer(postText, { self: origin.username })) {
+    const u = origin.username.toLowerCase();
+    const id = msg.forward_origin?.message_id || msg.forward_from_message_id || null;
+    const saved = await saveOffers(ctx.db, u, [{ id, text: postText, date: msg.forward_origin?.date || msg.forward_date || now() }]);
+    if (saved) {
+      await ctx.db.run("UPDATE channels SET is_svc=1, title=COALESCE(title, ?) WHERE username=?", origin.title || null, u);
+      parts.push(`💰 Narx posti o'qildi: @${esc(u)} xizmatlar ro'yxatiga qo'shildi («💰 Odam qo'shish narxlari»).`);
+    }
+  }
   if (users.length) parts.push(`✅ ${users.length} ta kanal qabul qilindi (${added} tasi yangi). 1–5 daqiqada o'lchanadi.`);
   if (lists.length) parts.push(`📁 ${lists.length} ta papka qo'shildi — profil ulangan bo'lsa, ichidagi kanallar olinadi.`);
   return ctx.reply(parts.join("\n"), kb([[["➕ Yana qo'shish", "add"], ["⬅️ Menyu", "m"]]]));

@@ -23,6 +23,12 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS refs (username TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS refs_kind ON refs(kind)`,
   `CREATE TABLE IF NOT EXISTS fsm (chat_id INTEGER PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`,
+  // odam qo'shish / reklama xizmatlarining narxlari (har post va narx turi bo'yicha bitta qator)
+  `CREATE TABLE IF NOT EXISTS offers (id TEXT PRIMARY KEY, username TEXT NOT NULL, post_id INTEGER, kind TEXT NOT NULL,
+    method TEXT, audience TEXT, price REAL, prev_price REAL, tiers TEXT, min_qty INTEGER, speed TEXT, reach INTEGER,
+    conditions TEXT, warnings TEXT, contacts TEXT, post_date INTEGER, first_seen INTEGER, last_seen INTEGER, changed_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS offers_user ON offers(username)`,
+  `CREATE INDEX IF NOT EXISTS offers_kind ON offers(kind, price)`,
 ];
 
 export const DEFAULTS = {
@@ -37,6 +43,8 @@ export const DEFAULTS = {
   mt_skip_until: 0,
   mt_session: null, mt_api_id: null, mt_api_hash: null, mt_phone: null, mt_me: null,
   mt_last: null, mt_error: null,
+  usd_rate: 12800,         // $ narxlarni so'mga o'girish
+  svc_hashtags: ["odamqoshish", "odam_qoshish", "obunachi", "jonliobunachi", "majburiyobuna", "kinobot", "reklama", "реклама"],
   hashtags: ["vakansiya", "vakansiyalar", "ish", "ishbor", "ish_bor", "ishelonlari", "rabota", "работа", "вакансия", "вакансии", "ishchi_kerak", "xodim_kerak"],
 };
 
@@ -58,7 +66,9 @@ export class DB {
 
   async migrate() {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
-    for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0"]) {
+    for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE channels ADD COLUMN is_svc INTEGER NOT NULL DEFAULT 0", "ALTER TABLE channels ADD COLUMN svc_status TEXT NOT NULL DEFAULT 'yangi'",
+      "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
   }

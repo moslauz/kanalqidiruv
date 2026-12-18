@@ -425,3 +425,206 @@ test("Shartnoma varag'i: manba bo'lgan va gaplashilayotgan kanallar, taklif matn
   assert.equal(app.db.get("offer_text"), "Salom, {kanal} admini! Kuniga {kunlik} ta e'lon — {viloyat}. Hamkorlik qilamizmi?");
   assert.equal((await dealRows(app.db))[1][7], "Salom, Samarqand Ish admini! Kuniga 20 ta e'lon — Samarqand. Hamkorlik qilamizmi?");
 });
+
+// ---------------------------------------------------------------- odam qo'shish xizmatlari
+const SVC_POSTS = {
+  reklama: `Telegram Kanllar , Guruhlar va Botlar uchun Jonli odam qo'shish xizmati:\n\nYopiq ( Заявка - Zayavka ) kanallarga qo'shish narxlari:\n\n1 000 ta odam uchun : 80 000 uzs\n2 000 ta odam uchun: 160 000 uzs\n10 000 ta odam uchun: 800 000 uzs\n\nOchiq kanallarga qo'shish narxlari:\n\n1 000 ta odam uchun : 180 000 uzs\n2 000 ta odam uchun: 360 000 uzs\n10 000 ta odam uchun: 1 800 000 uzs\n\n@SirliShahs`,
+  tarqatish: `Umumiy odamlari soni: 150 000+\nPostingiz butun umrga qoladi botda.\n1 ta Reklama tarqatish narxi 150 000 uzs\n2 ta Reklama tarqatish narxi 300 000 uzs\nDoimiy ishlashga kelishiladi\n\n@SirliShahs`,
+  tarjima: `@kinoyuklovchirobot ga kanal ulash narxlari\n\nTelegram kanallar uchun.\n\n- 1k obunachi narxi 150ming so'm\n\n(KANAL TURIGA QARAB UZGARADI. )\n\n- Minumum 2k dan boshlanadi\n\nTezlik kuniga 2k dan 5k gacha\n\n-Instagram akkaunt ulash narxi kunlik 400.000\n\nBotga maxsulot yoki kanal reklama narxi - 300.000 ming so'm\n\n18+ va siyosatimizga qarshi  reklama postlari qabul  qilinmaydi oldindan uzur.\n\nTo'lov usuli: Click (Uzcard, Humo)\n\nNarxlar ma'qul kelgan bo'lsa, adminga yozing: @Feruz_mamatov`,
+  kino: `Telegram kanallarga Aktiv Uzbek Obunachilar qo'shib beramiz\n\nObunachilar @MovieDimaBot botida majburiy azolik orqali qo'shiladi\n\n1000 та обуначи- 110 000\n5000 та обуначи - 550 000\n10 000 та обуначи - 1.000 000\nKanallarga zayavka ham qoshamiz\n\n18+Kanallar, XBET, MOSTBET, kabi Bukmeker kanallarga Odam qo'shib bermaymiz\n\nMurojaat un Admin: @kino_admin`,
+};
+
+test("narx postlari: yopiq/ochiq, majburiy obuna, reklama tarqatish; nakrutka va ish e'loni olinmaydi", async () => {
+  const { parseOffer } = await import("../src/offers.js");
+  let o = parseOffer(SVC_POSTS.reklama);
+  assert.deepEqual(o.subs.map((s) => [s.audience, s.method, s.price]), [["yopiq", "Zayavka", 80000], ["ochiq", "Odam qo'shish", 180000]]);
+  assert.equal(o.subs[1].tiers.length, 3);
+  assert.deepEqual(o.contacts, ["@SirliShahs"]);
+  o = parseOffer(SVC_POSTS.tarqatish);
+  assert.equal(o.subs.length, 0);
+  assert.deepEqual([o.ads[0].where, o.ads[0].price, o.ads[0].reach], ["Botda tarqatish", 150000, 150000]);
+  o = parseOffer(SVC_POSTS.tarjima);
+  assert.deepEqual([o.subs[0].method, o.subs[0].price, o.min_qty], ["Majburiy obuna (bot orqali)", 150000, 2000]);
+  assert.equal(o.ads[0].price, 300000); // Instagram narxi (400 000) olinmadi
+  assert.ok(o.conditions.includes("narx kanal turiga qarab o'zgaradi"));
+  assert.deepEqual(o.warnings, []);
+  assert.match(o.speed, /kuniga 2k dan 5k/);
+  o = parseOffer(SVC_POSTS.kino);
+  assert.deepEqual([o.subs[0].method, o.subs[0].price], ["Majburiy obuna (bot orqali)", 110000]);
+  assert.ok(o.conditions.some((c) => /bukmeker/.test(c)));
+  assert.deepEqual(o.contacts, ["@kino_admin"]); // narxlardagi raqamlar telefon deb olinmadi
+  assert.equal(parseOffer("Arzon nakrutka! 1000 obunachi 15 000 so'm, ko'rishlar nakrutka"), null);
+  assert.equal(parseOffer(VAC(1)), null);
+  assert.deepEqual(parseOffer("Jonli odam qo'shamiz! 1000 ta obunachi 25 000 so'm. Oldindan to'lov.").warnings, ["oldindan to'lov", "juda arzon — bot bo'lishi mumkin"]);
+});
+
+test("xizmat kanali o'lchanadi: narxlar bazaga, narx o'zgarishi, jadval qatorlari va bot bo'limi", async () => {
+  const { app, tme, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  const t = now();
+  const a = tme.add("sirli_reklama", { title: "Reklama Xizmatlari", subs: 3000 });
+  a.posts.push({ id: 5, text: SVC_POSTS.tarqatish, date: t - 3 * DAY, views: 900 }, { id: 6, text: SVC_POSTS.reklama, date: t - 2 * DAY, views: 900 });
+  const b = tme.add("kinomorr_ads", { title: "Kinomorr ads", about: "Narxlar: https://t.me/kinomorr_ads/2", subs: 800 });
+  b.posts.push({ id: 2, text: SVC_POSTS.kino, date: t - 200 * DAY, views: 100 });
+  for (let i = 3; i <= 30; i++) b.posts.push({ id: i, text: `Yangi kino qism ${i}. Tomosha qiling va do'stlaringizga ulashing!`, date: t - (40 - i) * DAY, views: 100 });
+  await app.db.addCandidates(["sirli_reklama", "kinomorr_ads"], "qidiruv");
+  for (const u of ["sirli_reklama", "kinomorr_ads"]) {
+    const r = await measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username=?", u));
+    assert.equal(r.isSvc, 1, u);
+  }
+  const ch = await app.db.one("SELECT * FROM channels WHERE username='sirli_reklama'");
+  assert.equal(ch.is_svc, 1);
+  assert.ok(ch.next_check < t + 2 * DAY); // xizmat kanallari kuzatib boriladi
+  // eski post (kanal tavsifidagi havola orqali) o'qildi
+  assert.ok(await app.db.one("SELECT 1 FROM offers WHERE username='kinomorr_ads' AND kind='subs' AND price=110000"));
+
+  const { subsRows } = await import("../src/svcsheet.js");
+  let rows = await subsRows(app.db);
+  assert.deepEqual(rows.slice(1).map((r) => [r[2].split("/").pop(), r[6]]), [["sirli_reklama", 80000], ["kinomorr_ads", 110000], ["sirli_reklama", 180000]]);
+  assert.match(rows[2][11], /eski narx/);
+  assert.equal(rows[1][12], "https://t.me/sirli_reklama/6");
+  // reklama tarqatish narxi saqlanmaydi
+  assert.equal(await app.db.one("SELECT 1 FROM offers WHERE kind<>'subs'"), null);
+
+  // narx o'zgardi → prev_price va kunlik xabar
+  a.posts[1].text = SVC_POSTS.reklama.replace("80 000 uzs", "70 000 uzs").replace("160 000", "140 000");
+  await measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username='sirli_reklama'"));
+  const off = await app.db.one("SELECT price, prev_price FROM offers WHERE username='sirli_reklama' AND audience='yopiq'");
+  assert.deepEqual([off.price, off.prev_price], [70000, 80000]);
+  const { svcDigest } = await import("../src/offers.js");
+  await app.db.set("svc_digest_day", null);
+  const realNow = Date.now;
+  Date.now = () => Date.UTC(2026, 0, 10, 6, 0); // Toshkent 11:00
+  try { assert.ok((await svcDigest(app)) > 0); } finally { Date.now = realNow; }
+  assert.match(tg.last().text, /80 000 so'm → 70 000 so'm/);
+  assert.deepEqual(app.db.get("svc_events"), []);
+
+  // firibgar — ro'yxat oxirida
+  await app.db.run("UPDATE channels SET svc_status='firibgar' WHERE username='sirli_reklama'");
+  rows = await subsRows(app.db);
+  assert.equal(rows[1][2], "https://t.me/kinomorr_ads");
+  assert.equal(rows[3][15], "Firibgar");
+
+  await handleUpdate(app, cbq(7, "sv"));
+  const text = tg.last().text;
+  assert.match(text, /Odam qo'shish xizmatlari/);
+  assert.match(text, /110 000 so'm — @kinomorr_ads/);
+  assert.doesNotMatch(text, /@sirli_reklama/); // firibgar ko'rsatilmaydi
+  assert.match(text, /kichik buyurtma/);
+  await handleUpdate(app, cbq(7, "cd:kinomorr_ads"));
+  assert.match(tg.last().text, /1000 ta odam: <b>110 000 so'm<\/b>/);
+  await handleUpdate(app, cbq(7, "ss:kinomorr_ads:yaxshi"));
+  assert.equal((await app.db.one("SELECT svc_status FROM channels WHERE username='kinomorr_ads'")).svc_status, "yaxshi");
+});
+
+test("uzatilgan narx posti: kanal xizmatlar ro'yxatiga tushadi", async () => {
+  const { app, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  await handleUpdate(app, msg(7, SVC_POSTS.tarjima, { forward_origin: { type: "channel", message_id: 44, date: now() - 3600, chat: { id: -100, username: "Tarjimalar_reklama", title: "Tarjimalar reklama", type: "channel" } } }));
+  assert.match(tg.last().text, /Narx posti o'qildi/);
+  const c = await app.db.one("SELECT is_svc, title FROM channels WHERE username='tarjimalar_reklama'");
+  assert.deepEqual([c.is_svc, c.title], [1, "Tarjimalar reklama"]);
+  assert.ok(await app.db.one("SELECT 1 FROM offers WHERE id='tarjimalar_reklama:44:subs:' AND price=150000"));
+});
+
+test("xizmatlar qidiruvi: kalit so'zlar, heshteglar va o'xshash xizmat kanallari", async () => {
+  const { app } = await setup();
+  assert.ok(await app.db.one("SELECT 1 FROM keywords WHERE kind='xizmat' AND q='jonli obunachi'"));
+  const { nextOp } = await import("../src/discover.js");
+  await app.db.run("UPDATE keywords SET last_run=?", now());
+  assert.deepEqual(await nextOp(app.db, 7), { op: "hashtag", arg: "odamqoshish" });
+  await app.db.addCandidates(["svc_kanal"], "qidiruv");
+  await app.db.run("UPDATE channels SET is_svc=1, subs=100 WHERE username='svc_kanal'");
+  assert.deepEqual(await nextOp(app.db, 6), { op: "recs", arg: "svc_kanal" });
+});
+
+test("kino bot posti: 100 ta jonli / 100 ta zayafka; tayyor zayavka kanal sotuvi va reklama olinmaydi", async () => {
+  const { parseOffer } = await import("../src/offers.js");
+  const o = parseOffer("@Nikleyr_Kino_Bot   130k\n\nKino botimiz orqali jonli odam\nSoni va zayafka qo'shib beramiz\n\nMinimum 500ta obunachi 😞\nMaksimum 10 000 ta obunachi 😀\n\n100 ta jonli uchun 12ming so'm 🤩\n100 ta zayafka orqali 8 ming so'm\n\nKunlik tezligi 1000 ta obunachi 😀\n\nDiqqat bu nakrutka emas ❌\nHammasi jonli obunachi ✅\n\nMurojaat uchun admin\n@sultonmurod_qosimov");
+  assert.deepEqual(o.subs.map((s) => [s.method, s.price]), [["Majburiy obuna (bot orqali)", 120000], ["Zayavka (bot orqali)", 80000]]);
+  assert.equal(o.min_qty, 500);
+  assert.match(o.speed, /1000 ta/);
+  assert.deepEqual(o.contacts, ["@sultonmurod_qosimov"]);
+  assert.equal(parseOffer("Tayor zayafka kanallar ham  bor 🤩\n\n2k 120 ming so'm 😉\n\n3k 180.ming so'm😳\n\n10k 500 ming som💸\n\nMurojat uchun @Sultonmurod_qosimov"), null);
+  assert.equal(parseOffer("Tayyor zayavkali kanallar sotiladi:\n2000 ta zayavka — 120 000 so'm\n5000 ta zayavka — 300 000 so'm\n@x_admin"), null);
+  const { app } = await setup();
+  assert.equal(await saveOffersFor(app, "@garantsavdo01 kanal sotish uchun reklama  35ming so'm 💸Post butun umurga qoladi\n\n130k obunachi  @Nikleyr_Kino_Bot\nBotimizga habar yuborish ham mumkin\nNarxi 150ming som💸"), 0);
+});
+
+async function saveOffersFor(app, text) {
+  const { saveOffers } = await import("../src/offers.js");
+  return saveOffers(app.db, "t_kanal", [{ id: 1, text, date: now() }]);
+}
+
+test("ish e'loni joylash narxi xizmat hisoblanmaydi", async () => {
+  const { parseOffer } = await import("../src/offers.js");
+  assert.equal(parseOffer("Vakansiya joylash narxi: 1 ta e'lon 35 000 so'm. Reklama uchun: @kasb_admin"), null);
+  assert.equal(parseOffer("Kanalimizda reklama narxi 100 000 so'm. Admin: @a_admin @A_admin").contacts.length, 1);
+});
+
+test("post tahrirlanib narx yo'qolsa — eski narx qatori ham olib tashlanadi", async () => {
+  const { app, tme } = await setup();
+  const c = tme.add("eski_xizmat", { title: "Xizmat", subs: 500 });
+  c.posts.push({ id: 1, text: SVC_POSTS.kino, date: now() - DAY, views: 50 });
+  await app.db.addCandidates(["eski_xizmat"], "qidiruv");
+  const m = async () => measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username='eski_xizmat'"));
+  assert.equal((await m()).isSvc, 1);
+  c.posts[0].text = "Kanalimiz yopildi, rahmat hammaga! Yangi loyihalarimizni kuting, tez orada qaytamiz.";
+  assert.equal((await m()).isSvc, 0);
+  assert.equal(await app.db.one("SELECT 1 FROM offers WHERE username='eski_xizmat'"), null);
+  assert.ok(await app.db.one("SELECT 1 FROM channels WHERE username='eski_xizmat'")); // kanal o'zi o'chmaydi
+});
+
+test("vakansiya agentligining reklama narxi xizmatlar ro'yxatiga tushmaydi", async () => {
+  const { app, tme } = await setup();
+  const c = tme.add("agent_ads", { title: "Vakansiyalar agentligi", subs: 900 });
+  c.posts.push({ id: 1, text: "Kanalimizga reklama narxi 100 000 so'm. Obunachilar 900+. Admin: @agent_admin", date: now() - DAY, views: 50 });
+  await app.db.addCandidates(["agent_ads"], "qidiruv");
+  const r = await measureChannel(app, await app.db.one("SELECT * FROM channels WHERE username='agent_ads'"));
+  assert.equal(r.isSvc, 0);
+});
+
+test("xizmatlar jadvali: eski «Reklama tarqatish» varag'i olinadi, «Holat» jadvaldan o'qiladi", async () => {
+  const env = makeEnv();
+  const tme = new FakeTme();
+  const tg = new FakeTelegram();
+  const base = makeFetch(tme, tg);
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+    if (u.hostname === "sheets.googleapis.com") {
+      const body = init.body ? JSON.parse(init.body) : {};
+      calls.push([init.method || "GET", u.pathname.split("/").pop(), body]);
+      if ((init.method || "GET") === "GET" && u.pathname === "/v4/spreadsheets/X1") {
+        return Response.json({ sheets: [{ properties: { sheetId: 0, title: "Obunachi qo'shish" } }, { properties: { sheetId: 1, title: "Reklama tarqatish" } }] });
+      }
+      if (u.pathname.endsWith("values:batchGet")) {
+        return Response.json({ valueRanges: [{ values: [["№", "Xizmat", "Havola", "Holat"], [1, "K", "https://t.me/kino_xizmat", "Sinaldi — yaxshi"]] }] });
+      }
+      return Response.json({});
+    }
+    return base(url, init);
+  };
+  const app = await makeApp(env, { fetchImpl });
+  await step(app, 0);
+  await app.db.set("g_refresh", "rt");
+  await app.db.set("svc_sheet_id", "X1");
+  await saveOffersFor(app, SVC_POSTS.kino);
+  await app.db.addCandidates(["t_kanal"], "qidiruv");
+  await app.db.run("UPDATE offers SET username='kino_xizmat'");
+  await app.db.addCandidates(["kino_xizmat"], "qidiruv");
+  await app.db.run("UPDATE channels SET is_svc=1 WHERE username='kino_xizmat'");
+  const { syncSvcSheet } = await import("../src/svcsheet.js");
+  const r = await syncSvcSheet(app);
+  assert.equal(r.pulled, 1);
+  assert.equal((await app.db.one("SELECT svc_status FROM channels WHERE username='kino_xizmat'")).svc_status, "yaxshi");
+  assert.deepEqual(calls.find((c) => c[1] === "X1:batchUpdate")[2].requests, [{ deleteSheet: { sheetId: 1 } }]);
+  const written = calls.find((c) => c[1] === "values:batchUpdate")[2].data;
+  assert.deepEqual(written.map((d) => d.range), ["'Obunachi qo''shish'!A1", "'Qo''llanma'!A1"]);
+  assert.equal(written[0].values[1][2], "https://t.me/kino_xizmat");
+  assert.equal(written[0].values[1][15], "Sinaldi — yaxshi");
+  calls.length = 0;
+  await syncSvcSheet(app);
+  assert.equal(calls.filter((c) => c[1] === "X1:batchUpdate").length, 0); // varaq bir marta olinadi
+});

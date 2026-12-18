@@ -10,6 +10,14 @@ const GENERAL = [
   "ish topish", "yarim stavka", "masofaviy ish", "o'qituvchi kerak", "hamshira kerak", "kuryer kerak",
 ];
 
+// kanalga jonli odam qo'shish xizmatlari (asosan kino botlar majburiy obunasi orqali; faqat Telegram)
+export const SERVICE = [
+  "odam qo'shish", "odam qoshish", "obunachi qo'shish", "jonli obunachi", "jonli odam", "kanalga odam", "kanalga obunachi",
+  "majburiy obuna", "majburiy azolik", "zayavka qo'shish", "zayafka qo'shish", "kino bot majburiy obuna", "kino botga kanal ulash",
+  "kino bot odam", "kino bot obunachi", "botga kanal ulash", "aktiv obunachi", "uzbek obunachi", "reklama xizmati", "reklama narxlari",
+  "живые подписчики", "подписчики узбекистан", "обязательная подписка", "одам қўшиш", "обуначи қўшиш",
+];
+
 /** Barcha avtomatik kalit so'zlar: [{q, kind}] (kind — viloyat slug'i yoki "umumiy"). */
 export function generateKeywords() {
   const out = [];
@@ -19,6 +27,7 @@ export function generateKeywords() {
     if (!seen.has(k)) { seen.add(k); out.push({ q, kind }); }
   };
   for (const q of GENERAL) push(q, "umumiy");
+  for (const q of SERVICE) push(q, "xizmat");
   for (const [slug, p] of Object.entries(PLACES)) {
     for (const place of p.lat) for (const t of UZ_TERMS) push(t.replace("{p}", place), slug);
     for (const place of p.cyr) for (const t of RU_TERMS) push(t.replace("{p}", place), slug);
