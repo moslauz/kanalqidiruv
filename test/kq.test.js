@@ -352,6 +352,14 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   await sheetStep(app2);
   const add = g.calls.filter((c) => c[1] === "S1:batchUpdate").pop()[2].requests.filter((r) => r.addSheet);
   assert.deepEqual(add.map((r) => r.addSheet.properties.title), ["Shartnoma"]);
+  // bezak versiyasi eskirgan — barcha varaqlarga «Holat» ro'yxati qo'llanadi
+  await app2.db.set("sheet_fmt", 1);
+  g.titles = null;
+  await app2.db.set("sheet_synced", 0);
+  await sheetStep(app2);
+  const fmt = g.calls.filter((c) => c[1] === "S1:batchUpdate").pop()[2].requests;
+  assert.equal(fmt.filter((r) => r.setDataValidation).length, 17);
+  assert.equal(app2.db.get("sheet_fmt"), 2);
   g.titles = null;
 
   // jadval o'chirilgan bo'lsa — yangisi yaratiladi

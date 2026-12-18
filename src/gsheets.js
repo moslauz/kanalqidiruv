@@ -85,12 +85,14 @@ export async function createSheet(app) {
   const requests = [];
   tabs.forEach((t, i) => requests.push(...formatTab(t, i)));
   await api(app, "POST", `${SHEETS}/${d.spreadsheetId}:batchUpdate`, { requests });
+  await app.db.set("sheet_fmt", FMT_V);
   await app.db.set("sheet_id", d.spreadsheetId);
   await app.db.set("sheet_url", d.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${d.spreadsheetId}/edit`);
   await writeTabs(app, d.spreadsheetId, tabs);
   return app.db.get("sheet_url");
 }
 
+const FMT_V = 2;
 const WIDTHS = { umumiy: [200, 110, 150, 150, 320, 250], shartnoma: [40, 220, 240, 150, 90, 220, 120, 600] };
 
 /** Varaq bezagi: qalin sarlavha, ustun kengliklari, «Holat» uchun tanlash ro'yxati. */
@@ -110,14 +112,20 @@ async function ensureTabs(app, id, tabs) {
   const meta = await api(app, "GET", `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`);
   const have = new Set((meta.sheets || []).map((x) => x.properties.title));
   const missing = tabs.filter((t) => !have.has(t.title));
-  if (!missing.length) return 0;
-  let next = Math.max(0, ...(meta.sheets || []).map((x) => x.properties.sheetId)) + 1;
   const requests = [];
+  // bezak yangilangan bo'lsa (masalan, «Holat» tanlash ro'yxati) — mavjud varaqlarga ham bir marta qo'llanadi
+  if (app.db.get("sheet_fmt") !== FMT_V) {
+    const ids = new Map((meta.sheets || []).map((x) => [x.properties.title, x.properties.sheetId]));
+    for (const t of tabs) if (ids.has(t.title)) requests.push(...formatTab(t, ids.get(t.title)));
+  }
+  if (!missing.length && !requests.length) return 0;
+  let next = Math.max(0, ...(meta.sheets || []).map((x) => x.properties.sheetId)) + 1;
   for (const t of missing) {
     const sheetId = next++;
     requests.push({ addSheet: { properties: { sheetId, title: t.title, index: tabs.indexOf(t), gridProperties: { frozenRowCount: 1 } } } }, ...formatTab(t, sheetId));
   }
   await api(app, "POST", `${SHEETS}/${id}:batchUpdate`, { requests });
+  await app.db.set("sheet_fmt", FMT_V);
   return missing.length;
 }
 
