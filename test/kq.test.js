@@ -395,6 +395,9 @@ test("tezz_ishbot uchun manbalar: faqat yaroqli kanallar, rad etilganlar alohida
   const r = await sourcesApi(app, { sources: ["@Yaxshi_Kanal", "boshqa"] });
   assert.deepEqual(r.channels.map((c) => c.username), ["butun_kanal", "yaxshi_kanal"]);
   assert.deepEqual(r.rad, ["rad_kanal"]);
+  assert.deepEqual(r.agreed, []);
+  await app.db.run("UPDATE channels SET status='kelishildi' WHERE username='sust_kanal'");
+  assert.deepEqual((await sourcesApi(app, { sources: ["yaxshi_kanal"] })).agreed.map((c) => c.username), ["sust_kanal"]);
   assert.equal((await app.db.one("SELECT in_source FROM channels WHERE username='yaxshi_kanal'")).in_source, 1);
   const { regionRows } = await import("../src/export.js");
   const rows = await regionRows(app.db, "samarqand");

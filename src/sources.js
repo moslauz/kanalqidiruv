@@ -14,7 +14,7 @@ export async function eligibleSources(db, t = now()) {
      ORDER BY ppd DESC, avg_views DESC`, min, t - 2 * DAY);
 }
 
-/** POST /api/sources  {sources: ["username", ...]} → {channels: [...], rad: [...]} */
+/** POST /api/sources  {sources: ["username", ...]} → {channels: [...], rad: [...], agreed: [...]} */
 export async function sourcesApi(app, body) {
   const { db } = app;
   const mine = [...new Set((Array.isArray(body?.sources) ? body.sources : []).map((u) => String(u).toLowerCase().replace(/^@/, "")).filter((u) => /^\w{4,32}$/.test(u)))];
@@ -26,6 +26,8 @@ export async function sourcesApi(app, body) {
   await db.batch(stmts);
   const channels = await eligibleSources(db);
   const rad = (await db.all("SELECT username FROM channels WHERE status='rad'")).map((r) => r.username);
+  // kelishilgan kanallar — faolligidan qat'i nazar, albatta manba bo'ladi
+  const agreed = await db.all("SELECT username, title, region, ppd FROM channels WHERE status='kelishildi' AND closed=0 ORDER BY ppd DESC");
   await db.set("src_synced", now());
-  return { channels, rad };
+  return { channels, rad, agreed };
 }
