@@ -73,10 +73,28 @@ export async function summaryRows(db) {
   return rows;
 }
 
+export const DEAL_HEADER = ["№", "Kanal", "Havola", "Viloyat", "Kunlik postlar", "Admin aloqasi", "Holat", "Taklif matni (nusxalab yuboring)"];
+export const DEFAULT_OFFER = "Assalomu alaykum! Men «Bizda ish uz» ish e'lonlari kanallari jamoasidanman. "
+  + "«{kanal}» kanalingizni kuzatib boramiz — kuniga ~{kunlik} ta vakansiya chiqaryapsiz, juda foydali kanal. "
+  + "Biz {viloyat} va butun O'zbekiston bo'yicha ish e'lonlari kanallarini yuritamiz va sizga hamkorlik taklif qilmoqchimiz. "
+  + "Shartlarini gaplashib olsak bo'ladimi?";
+
+/** Xodim uchun: postlari olinayotgan yoki gaplashilayotgan kanallar, avval kelishuvi yo'qlari. */
+export async function dealRows(db) {
+  const list = await db.all(`SELECT * FROM channels WHERE is_job=1 AND closed=0 AND (in_source=1 OR status IN ('yozish','yozildi','kelishildi'))
+    ORDER BY status='kelishildi', in_source DESC, ppd DESC`);
+  const tpl = db.get("offer_text") || DEFAULT_OFFER;
+  return [DEAL_HEADER, ...list.map((c, i) => [
+    i + 1, txt(c.title || c.username), `https://t.me/${c.username}`, rname(c.region) || "", r1(c.ppd),
+    txt(c.admin ? c.admin.replace(/^\+/, "tel +") : ""), STATUSES[c.status] || c.status,
+    txt(tpl.replaceAll("{kanal}", c.title || c.username).replaceAll("{kunlik}", String(Math.round(c.ppd || 0))).replaceAll("{viloyat}", rname(c.region) || "O'zbekiston")),
+  ])];
+}
+
 /** Barcha varaqlar: [{slug, title, rows}]. */
 export async function allTabs(db) {
   const g = await growthMap(db);
-  const out = [{ slug: "umumiy", title: "Umumiy", rows: await summaryRows(db) }];
+  const out = [{ slug: "umumiy", title: "Umumiy", rows: await summaryRows(db) }, { slug: "shartnoma", title: "Shartnoma", rows: await dealRows(db) }];
   for (const r of TABS) out.push({ slug: r.slug, title: rname(r.slug), rows: await regionRows(db, r.slug, g) });
   return out;
 }
@@ -90,8 +108,8 @@ function cell(v) {
   return s;
 }
 export const toCsv = (rows) => rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
-export const regionCsv = async (db, slug) => toCsv(await regionRows(db, slug));
+export const regionCsv = async (db, slug) => toCsv(slug === "shartnoma" ? await dealRows(db) : await regionRows(db, slug));
 export const summaryCsv = async (db) => toCsv(await summaryRows(db));
 
-export const TAB_SLUGS = ["umumiy", ...TABS.map((r) => r.slug)];
-export const tabTitle = (slug) => (slug === "umumiy" ? "Umumiy" : rname(slug));
+export const TAB_SLUGS = ["umumiy", "shartnoma", ...TABS.map((r) => r.slug)];
+export const tabTitle = (slug) => (slug === "umumiy" ? "Umumiy" : slug === "shartnoma" ? "Shartnoma" : rname(slug));

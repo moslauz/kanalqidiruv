@@ -1,6 +1,6 @@
 // Boshqaruv boti: holat, jadval, Telegram profilni ulash, kanal qo'shish, kanal kartasi, kalit so'zlar.
 import { ensureSetup } from "./app.js";
-import { STATUSES } from "./export.js";
+import { DEFAULT_OFFER, STATUSES } from "./export.js";
 import { authUrl, redirectUri, syncSheet } from "./gsheets.js";
 import { randomCode } from "./app.js";
 import { MTError } from "./mt.js";
@@ -123,6 +123,12 @@ async function onCallback(ctx, data) {
     case "gdisy":
       for (const k of ["g_refresh", "g_access", "g_error"]) await ctx.db.set(k, null);
       return sheetView(ctx, "🔌 Google uzildi.");
+    case "offer": return ctx.show(["✏️ <b>Taklif matni</b> — «Shartnoma» varag'ida har kanal uchun tayyor xabar.",
+      "O'rniga qo'yiladi: <code>{kanal}</code>, <code>{kunlik}</code> (kuniga postlar), <code>{viloyat}</code>.", "",
+      "Hozirgi matn:", `<i>${esc(ctx.db.get("offer_text") || DEFAULT_OFFER)}</i>`].join("\n"),
+      kb([[["✏️ O'zgartirish", "offere"]], ...(ctx.db.get("offer_text") ? [[["♻️ Standart matnga qaytarish", "offerd"]]] : []), [["⬅️ Orqaga", "sh"]]]));
+    case "offere": return ctx.ask("offer_text", "✏️ Yangi taklif matnini yuboring. <code>{kanal}</code>, <code>{kunlik}</code>, <code>{viloyat}</code> o'rniga kanal ma'lumotlari qo'yiladi.");
+    case "offerd": await ctx.db.set("offer_text", null); return sheetView(ctx, "♻️ Standart taklif matni tiklandi. Jadvalda keyingi yangilanishda chiqadi.");
     case "pause": await ctx.db.set("paused", !ctx.db.get("paused")); return menu(ctx);
     default: return menu(ctx);
   }
@@ -200,6 +206,7 @@ async function sheetView(ctx, note = "") {
   const err = db.get("g_error");
   if (err?.message) lines.push("", `Oxirgi xato (${fmtDate(err.at, true)}): ${esc(err.message)}`);
   if (note) lines.push("", note);
+  rows.push([["✏️ Xodim uchun taklif matni", "offer"]]);
   rows.push([["⬅️ Orqaga", "m"]]);
   return ctx.show(lines.join("\n"), kb(rows));
 }
@@ -282,6 +289,13 @@ async function addChannels(ctx, msg) {
 }
 
 const INPUTS = {
+  offer_text: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    if (v.length < 20 || v.length > 1500) return ctx.reply("Matn 20–1500 belgi bo'lsin. Qaytadan yuboring.");
+    await ctx.db.set("offer_text", v);
+    await ctx.db.setState(ctx.chatId, null);
+    return sheetView(ctx, "✅ Taklif matni saqlandi. Jadvaldagi «Shartnoma» varag'ida keyingi yangilanishda chiqadi.");
+  },
   g_client_id: async (ctx, st, msg) => {
     const v = (msg.text || "").trim();
     await ctx.deleteIncoming();

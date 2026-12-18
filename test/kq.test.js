@@ -252,6 +252,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   const tg = new FakeTelegram();
   const base = makeFetch(tme, tg);
   const g = { calls: [], refreshOk: true, missing: false };
+  const create0 = () => g.calls.find((c) => c[1] === "spreadsheets")[2];
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
     if (u.hostname === "oauth2.googleapis.com") {
@@ -270,6 +271,9 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
       const body = init.body ? JSON.parse(init.body) : {};
       g.calls.push(["sheets", u.pathname.split("/").pop(), body]);
       if (g.missing) { g.missing = false; return Response.json({ error: { message: "not found" } }, { status: 404 }); }
+      if (u.pathname === "/v4/spreadsheets/S1" && (init.method || "GET") === "GET") {
+        return Response.json({ sheets: (g.titles || create0().sheets.map((x) => x.properties.title)).map((title, i) => ({ properties: { sheetId: i, title } })) });
+      }
       if (u.pathname.endsWith("values:batchGet")) return Response.json({ valueRanges: g.sheetValues || [] });
       if (u.pathname === "/v4/spreadsheets") return Response.json({ spreadsheetId: "S1", spreadsheetUrl: "https://docs.google.com/spreadsheets/d/S1/edit" });
       return Response.json({});
@@ -317,10 +321,11 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   assert.equal(app2.db.get("g_state"), null);
   assert.ok(tg.sent(7).some((m) => /Jadval: https:\/\/docs\.google\.com/.test(m.body.text)));
   const create = g.calls.find((c) => c[1] === "spreadsheets");
-  assert.equal(create[2].sheets.length, 17);
+  assert.equal(create[2].sheets.length, 18);
+  assert.equal(create[2].sheets[1].properties.title, "Shartnoma");
   const upd = g.calls.filter((c) => c[1] === "values:batchUpdate").pop()[2];
   assert.equal(upd.valueInputOption, "USER_ENTERED");
-  assert.ok(upd.data.length === 17 && upd.data.every((d) => d.values.length >= 1));
+  assert.ok(upd.data.length === 18 && upd.data.every((d) => d.values.length >= 1));
   // state bir martalik
   const again = await worker.fetch(new Request(`https://kq.example/oauth/google?code=kod-777&state=${state}`), env, ctx);
   assert.match(await again.text(), /eskirgan/);
@@ -340,6 +345,14 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   assert.equal((await sheetStep(app2)).pulled, 0);
   assert.equal((await app2.db.one("SELECT status FROM channels WHERE username='toshkent_ish'")).status, "rad");
   g.sheetValues = [];
+
+  // eski jadvalda «Shartnoma» varag'i yo'q — qo'shiladi
+  g.titles = create0().sheets.map((x) => x.properties.title).filter((t) => t !== "Shartnoma");
+  await app2.db.set("sheet_synced", 0);
+  await sheetStep(app2);
+  const add = g.calls.filter((c) => c[1] === "S1:batchUpdate").pop()[2].requests.filter((r) => r.addSheet);
+  assert.deepEqual(add.map((r) => r.addSheet.properties.title), ["Shartnoma"]);
+  g.titles = null;
 
   // jadval o'chirilgan bo'lsa — yangisi yaratiladi
   g.missing = true;
@@ -378,4 +391,26 @@ test("tezz_ishbot uchun manbalar: faqat yaroqli kanallar, rad etilganlar alohida
   const { regionRows } = await import("../src/export.js");
   const rows = await regionRows(app.db, "samarqand");
   assert.ok(rows.some((row) => row[2] === "https://t.me/yaxshi_kanal" && /tezz ish manbasi/.test(row[17])));
+});
+
+test("Shartnoma varag'i: manba bo'lgan va gaplashilayotgan kanallar, taklif matni bilan", async () => {
+  const { app } = await setup();
+  const t = now();
+  const ins = (u, o) => app.db.run(`INSERT INTO channels(username, title, region, is_job, closed, ppd, last_post_at, status, in_source, admin, found_at, source)
+    VALUES(?,?,?,1,0,?,?,?,?,?,?, 'qidiruv')`, u, o.title || u, o.region || "samarqand", o.ppd || 5, t, o.status || "yangi", o.src ? 1 : 0, o.admin || null, t);
+  await ins("manba_a", { src: 1, ppd: 20, title: "Samarqand Ish", admin: "@sam_admin" });
+  await ins("manba_b", { src: 1, ppd: 50, status: "kelishildi" });
+  await ins("yozildi_c", { status: "yozildi", ppd: 3 });
+  await ins("oddiy_d", { ppd: 100 });
+  const { dealRows } = await import("../src/export.js");
+  const rows = await dealRows(app.db);
+  assert.deepEqual(rows.slice(1).map((r) => r[2].split("/").pop()), ["manba_a", "yozildi_c", "manba_b"]);
+  assert.match(rows[1][7], /«Samarqand Ish» kanalingizni.*~20 ta vakansiya.*Samarqand/);
+  assert.equal(rows[1][5], "@sam_admin");
+  // botda taklif matnini o'zgartirish
+  await app.db.set("admin_id", 7);
+  await handleUpdate(app, cbq(7, "offere"));
+  await handleUpdate(app, msg(7, "Salom, {kanal} admini! Kuniga {kunlik} ta e'lon — {viloyat}. Hamkorlik qilamizmi?"));
+  assert.equal(app.db.get("offer_text"), "Salom, {kanal} admini! Kuniga {kunlik} ta e'lon — {viloyat}. Hamkorlik qilamizmi?");
+  assert.equal((await dealRows(app.db))[1][7], "Salom, Samarqand Ish admini! Kuniga 20 ta e'lon — Samarqand. Hamkorlik qilamizmi?");
 });

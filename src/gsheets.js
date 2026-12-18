@@ -1,6 +1,6 @@
 // Google Sheets: botdan Google hisobini ulash (OAuth), jadvalni yaratish va har soatda yangilash.
 // Ruxsat faqat "drive.file": bot faqat o'zi yaratgan fayllarni ko'radi va o'zgartiradi.
-import { allTabs, HEADER, STATUSES } from "./export.js";
+import { allTabs, STATUSES } from "./export.js";
 import { now } from "./util.js";
 
 export const SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -83,22 +83,42 @@ export async function createSheet(app) {
     sheets: tabs.map((t, i) => ({ properties: { sheetId: i, title: t.title, index: i, gridProperties: { frozenRowCount: 1 } } })),
   });
   const requests = [];
-  tabs.forEach((t, i) => {
-    requests.push({ repeatCell: { range: { sheetId: i, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.95, blue: 1 }, wrapStrategy: "WRAP" } }, fields: "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)" } });
-    const widths = t.slug === "umumiy" ? [200, 110, 150, 150, 320, 250] : COL_WIDTHS;
-    if (t.slug !== "umumiy") {
-      // «Holat» ustuni — tanlash ro'yxati (xodim shu yerda belgilaydi, bot o'qib oladi)
-      const col = HEADER.indexOf("Holat");
-      requests.push({ setDataValidation: { range: { sheetId: i, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
-        rule: { condition: { type: "ONE_OF_LIST", values: Object.values(STATUSES).map((v) => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } });
-    }
-    widths.forEach((px, c) => requests.push({ updateDimensionProperties: { range: { sheetId: i, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
-  });
+  tabs.forEach((t, i) => requests.push(...formatTab(t, i)));
   await api(app, "POST", `${SHEETS}/${d.spreadsheetId}:batchUpdate`, { requests });
   await app.db.set("sheet_id", d.spreadsheetId);
   await app.db.set("sheet_url", d.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${d.spreadsheetId}/edit`);
   await writeTabs(app, d.spreadsheetId, tabs);
   return app.db.get("sheet_url");
+}
+
+const WIDTHS = { umumiy: [200, 110, 150, 150, 320, 250], shartnoma: [40, 220, 240, 150, 90, 220, 120, 600] };
+
+/** Varaq bezagi: qalin sarlavha, ustun kengliklari, «Holat» uchun tanlash ro'yxati. */
+function formatTab(t, sheetId) {
+  const out = [{ repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.95, blue: 1 }, wrapStrategy: "WRAP" } }, fields: "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)" } }];
+  (WIDTHS[t.slug] || COL_WIDTHS).forEach((px, c) => out.push({ updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
+  const col = (t.rows[0] || []).indexOf("Holat");
+  if (col >= 0) {
+    out.push({ setDataValidation: { range: { sheetId, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
+      rule: { condition: { type: "ONE_OF_LIST", values: Object.values(STATUSES).map((v) => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } });
+  }
+  return out;
+}
+
+/** Jadvalda yo'q varaqlarni qo'shadi (yangi varaq turlari keyin qo'shilganda). */
+async function ensureTabs(app, id, tabs) {
+  const meta = await api(app, "GET", `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`);
+  const have = new Set((meta.sheets || []).map((x) => x.properties.title));
+  const missing = tabs.filter((t) => !have.has(t.title));
+  if (!missing.length) return 0;
+  let next = Math.max(0, ...(meta.sheets || []).map((x) => x.properties.sheetId)) + 1;
+  const requests = [];
+  for (const t of missing) {
+    const sheetId = next++;
+    requests.push({ addSheet: { properties: { sheetId, title: t.title, index: tabs.indexOf(t), gridProperties: { frozenRowCount: 1 } } } }, ...formatTab(t, sheetId));
+  }
+  await api(app, "POST", `${SHEETS}/${id}:batchUpdate`, { requests });
+  return missing.length;
 }
 
 const q = (title) => `'${title.replace(/'/g, "''")}'`;
@@ -149,7 +169,9 @@ export async function syncSheet(app) {
   const id = app.db.get("sheet_id");
   try {
     if (!id) return { created: await createSheet(app) };
-    const pulled = await pullStatuses(app, id, await allTabs(app.db));
+    const before = await allTabs(app.db);
+    await ensureTabs(app, id, before);
+    const pulled = await pullStatuses(app, id, before);
     await writeTabs(app, id, await allTabs(app.db));
     await app.db.set("g_error", null);
     return { synced: true, pulled };
