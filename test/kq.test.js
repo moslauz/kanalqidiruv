@@ -621,11 +621,15 @@ test("xizmatlar jadvali: eski «Reklama tarqatish» varag'i olinadi, «Holat» j
   const r = await syncSvcSheet(app);
   assert.equal(r.pulled, 1);
   assert.equal((await app.db.one("SELECT svc_status FROM channels WHERE username='kino_xizmat'")).svc_status, "yaxshi");
-  assert.deepEqual(calls.find((c) => c[1] === "X1:batchUpdate")[2].requests, [{ deleteSheet: { sheetId: 1 } }]);
+  const reqs = calls.find((c) => c[1] === "X1:batchUpdate")[2].requests;
+  assert.deepEqual(reqs[0], { deleteSheet: { sheetId: 1 } });
+  // yangi varaqlar qo'shiladi (bor varaqlar qayta yaratilmaydi)
+  assert.deepEqual(reqs.filter((x) => x.addSheet).map((x) => x.addSheet.properties.title), ["Sinov buyurtmalar", "O'sish", "Qo'llanma"]);
   const written = calls.find((c) => c[1] === "values:batchUpdate")[2].data;
-  assert.deepEqual(written.map((d) => d.range), ["'Obunachi qo''shish'!A1", "'Qo''llanma'!A1"]);
+  assert.deepEqual(written.map((d) => d.range), ["'Obunachi qo''shish'!A1", "'Sinov buyurtmalar'!A1", "'O''sish'!A1", "'Qo''llanma'!A1"]);
   assert.equal(written[0].values[1][2], "https://t.me/kino_xizmat");
   assert.equal(written[0].values[1][15], "Sinaldi — yaxshi");
+  assert.match(written[0].values[1][18], /@kino_xizmat kanalingizdagi odam qo'shish xizmati[\s\S]*kafolat/);
   calls.length = 0;
   await syncSvcSheet(app);
   assert.equal(calls.filter((c) => c[1] === "X1:batchUpdate").length, 0); // varaq bir marta olinadi
@@ -738,4 +742,138 @@ test("tekshirish navbati: Bot API cheklasa (429) t.me orqali davom etadi", async
   assert.ok(app.db.get("refs_api_skip_until") > now() + 30000);
   assert.equal((await app.db.one("SELECT source FROM channels WHERE username='ochiq_kanal'")).source, "kinobot");
   assert.equal((await app.db.one("SELECT kind FROM refs WHERE username='oddiy_odam'")).kind, "other");
+});
+
+test("o'z kanallarimiz: tezz_ishbot yuboradi, O'sish varag'i; sinov buyurtma botdan yoziladi va 7 kundan keyin baholanadi", async () => {
+  const { app, tme, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  const { sourcesApi } = await import("../src/sources.js");
+  const { growthRows, ordersStep, orderRows } = await import("../src/orders.js");
+  await sourcesApi(app, { sources: [], own: [{ username: "Bizda_Ish_Sam", title: "Bizda ish Samarqand", subs: 70 }, { username: null, title: "yopiq" }] });
+  assert.deepEqual((await app.db.all("SELECT username, subs FROM own")).map((r) => ({ ...r })), [{ username: "bizda_ish_sam", subs: 70 }]);
+  const g = await growthRows(app.db);
+  assert.equal(g[0][1], "Bizda ish Samarqand");
+  assert.equal(g[2][1], 70);
+
+  // xizmat kanali
+  await app.db.addCandidates(["kino_rek"], "qidiruv");
+  await app.db.run("UPDATE channels SET is_svc=1, title='Kino rek' WHERE username='kino_rek'");
+  await app.db.run("INSERT INTO offers(id, username, kind, method, price, contacts, post_date) VALUES('x','kino_rek','subs','Zayavka (bot orqali)',100000,'@rek_admin',?)", now());
+  tme.add("bizda_ish_sam", { title: "Bizda ish Samarqand", subs: 72 });
+
+  await handleUpdate(app, cbq(7, "cd:kino_rek"));
+  assert.ok(JSON.stringify(tg.last().reply_markup).includes("ob:kino_rek"));
+  await handleUpdate(app, cbq(7, "ob:kino_rek"));
+  assert.match(tg.last().text, /Sinov buyurtma/);
+  await handleUpdate(app, cbq(7, "ob2:kino_rek:0"));
+  await handleUpdate(app, msg(7, "1 000"));
+  await handleUpdate(app, msg(7, "120 ming"));
+  assert.match(tg.last().text, /#1 yozildi[\s\S]*Hozirgi obunachilar: <b>72<\/b>/);
+  const o = await app.db.one("SELECT * FROM orders");
+  assert.equal(o.qty, 1000); assert.equal(o.paid, 120000); assert.equal(o.base, 72); assert.equal(o.target, "bizda_ish_sam");
+
+  // adminga xabar: tayyor savollar va admin havolasi
+  await handleUpdate(app, cbq(7, "am:kino_rek"));
+  assert.match(tg.last().text, /@kino_rek kanalingizdagi[\s\S]*1000 tasi 100 000 so'm/);
+  assert.ok(JSON.stringify(tg.last().reply_markup).includes("https://t.me/rek_admin"));
+
+  const realNow = Date.now;
+  try {
+    // 1-kun: 950 ta keldi
+    tme.channels.bizda_ish_sam.subs = 1022;
+    Date.now = () => realNow() + 1 * DAY * 1000;
+    assert.equal((await ordersStep(app)).checked, 1);
+    // 7-kun: bir qismi chiqib ketdi
+    tme.channels.bizda_ish_sam.subs = 842;
+    Date.now = () => realNow() + 8 * DAY * 1000;
+    assert.equal((await ordersStep(app)).done, 1);
+  } finally { Date.now = realNow; }
+  const done = await app.db.one("SELECT * FROM orders");
+  assert.equal(done.peak, 1022); assert.equal(done.cur, 842);
+  // keldi 950 (95%), qoldi 770 (81%) → yaxshi; 1000 ta qolgan odam = 120000/770*1000
+  assert.equal((await app.db.one("SELECT svc_status FROM channels WHERE username='kino_rek'")).svc_status, "yaxshi");
+  const note = tg.sent(7).pop().body.text;
+  assert.match(note, /keldi 950 \(95%\), qoldi 770 \(81%\), 1000 ta qolgan odam — 155 844 so'm/);
+  const rows = await orderRows(app.db);
+  assert.equal(rows[1][13], 155844);
+  assert.equal(rows[1][14], "yaxshi");
+});
+
+test("sinov buyurtma: odam kelmasa — yomon va «Firibgar» tugmasi; qo'lda firibgar o'zgarmaydi", async () => {
+  const { app, tme, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  const { createOrder, ordersStep } = await import("../src/orders.js");
+  await app.db.addCandidates(["soxta_rek"], "qidiruv");
+  await app.db.run("UPDATE channels SET is_svc=1 WHERE username='soxta_rek'");
+  tme.add("mening_kanal", { title: "M", subs: 500 });
+  await createOrder(app, { svc: "soxta_rek", target: "@mening_kanal", qty: 1000, paid: 100000 });
+  const realNow = Date.now;
+  try {
+    tme.channels.mening_kanal.subs = 560;
+    Date.now = () => realNow() + 8 * DAY * 1000;
+    await ordersStep(app);
+  } finally { Date.now = realNow; }
+  assert.equal((await app.db.one("SELECT svc_status FROM channels WHERE username='soxta_rek'")).svc_status, "yomon");
+  const last = tg.sent(7).pop().body;
+  assert.match(last.text, /deyarli odam kelmadi/);
+  assert.ok(JSON.stringify(last.reply_markup).includes("ss:soxta_rek:firibgar"));
+});
+
+test("bir admin — bir nechta xizmat: jadvalda va kartada ko'rsatiladi, firibgar bo'lsa ogohlantiradi", async () => {
+  const { app, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  const { adminGroups } = await import("../src/orders.js");
+  const { subsRows } = await import("../src/svcsheet.js");
+  for (const [u, c, st] of [["rek_bir", "@Admin_A, +998 90 111 22 33", "yangi"], ["rek_ikki", "@admin_a", "firibgar"], ["rek_uch", "+998901112233", "yangi"], ["rek_tort", "@boshqa_admin, @kino_bot", "yangi"], ["rek_besh", "@kino_bot", "yangi"]]) {
+    await app.db.addCandidates([u], "qidiruv");
+    await app.db.run("UPDATE channels SET is_svc=1, svc_status=? WHERE username=?", st, u);
+    await app.db.run("INSERT INTO offers(id, username, kind, price, contacts, post_date) VALUES(?,?,'subs',100000,?,?)", u, u, c, now());
+  }
+  const g = await adminGroups(app.db);
+  assert.deepEqual(g.get("rek_bir").siblings, ["rek_ikki", "rek_uch"]);
+  assert.deepEqual(g.get("rek_uch").firib, []);
+  assert.deepEqual(g.get("rek_bir").firib, ["rek_ikki"]);
+  assert.equal(g.get("rek_tort"), undefined); // umumiy kino bot — admin emas
+  const rows = await subsRows(app.db);
+  const r1 = rows.find((r) => r[2] === "https://t.me/rek_bir");
+  assert.equal(r1[17], "@rek_ikki, @rek_uch");
+  assert.match(r1[11], /@rek_ikki xizmati «Firibgar»/);
+  await handleUpdate(app, cbq(7, "cd:rek_bir"));
+  assert.match(tg.last().text, /Shu adminning boshqa xizmatlari: @rek_ikki, @rek_uch[\s\S]*«Firibgar» deb belgilangan/);
+});
+
+test("kuzatuvchi: navbat to'xtasa xabar beradi (takrorlamaydi), tuzalganda «tiklandi» deydi", async () => {
+  const { app, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  await app.db.set("mt_session", "s");
+  const { watchStep, markProgress } = await import("../src/watch.js");
+  const realNow = Date.now;
+  const base = realNow();
+  try {
+    assert.ok(app.db.get("ok_at")); // birinchi qadamda boshlang'ich vaqtlar yozildi
+    await app.db.batch(Array.from({ length: 60 }, (_, i) => ["INSERT INTO refs(username, at) VALUES(?, ?)", "ref_nom_" + i, now()]));
+    await app.db.set("refs_api_skip_until", now() + 99999);
+    Date.now = () => base + 3 * 3600 * 1000;
+    await app.db.set("mt_last", { op: "search", at: now(), found: 1, added: 0 });
+    let w = await watchStep(app);
+    assert.deepEqual(w.problems, ["refs"]);
+    const n = tg.sent(7).length;
+    assert.match(tg.sent(7).pop().body.text, /tekshirish navbati yurmayapti[\s\S]*60 ta[\s\S]*Telegram bot so'rovlari/);
+    Date.now = () => base + 3.5 * 3600 * 1000;
+    w = await watchStep(app);
+    assert.equal(tg.sent(7).length, n); // 6 soat ichida takrorlanmaydi
+    await markProgress(app, { refs: { checked: 5 }, errors: [] });
+    Date.now = () => base + 4 * 3600 * 1000;
+    w = await watchStep(app);
+    assert.deepEqual(w.problems, []);
+    assert.match(tg.sent(7).pop().body.text, /✅ Kanal nomlarini tekshirish navbati yana yurayapti/);
+    // ichki xato ketma-ket takrorlansa
+    for (let i = 0; i < 20; i++) await markProgress(app, { errors: ["jadval: invalid_grant"] });
+    Date.now = () => base + 5 * 3600 * 1000;
+    w = await watchStep(app);
+    assert.ok(w.problems.includes("err:jadval"));
+    assert.match(tg.sent(7).pop().body.text, /Ichki xato takrorlanyapti[\s\S]*invalid_grant/);
+  } finally { Date.now = realNow; }
+  await handleUpdate(app, cbq(7, "h"));
+  assert.match(tg.last().text, /Ochiq muammolar: Ichki xato/);
 });

@@ -1,6 +1,7 @@
 // Kanalga jonli odam qo'shish xizmatlari (asosan kino botlar orqali): alohida Google jadval (narxlar), xodim «Holat»ni yuritadi.
 import { api, GError } from "./gsheets.js";
 import { fmtMoney, isOld, SVC_STATUSES } from "./offers.js";
+import { adminGroups, growthRows, lastResults, orderRows, svcMessage } from "./orders.js";
 import { DAY, fmtDate, now } from "./util.js";
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -8,7 +9,8 @@ const txt = (s) => String(s ?? "").replace(/^[=+]+/, "").replace(/\r?\n/g, " ");
 const q = (title) => `'${title.replace(/'/g, "''")}'`;
 
 export const SUBS_HEADER = ["№", "Xizmat", "Havola", "Admin / aloqa", "Usul", "Kanal turi", "1000 ta odam narxi (so'm)", "Barcha narxlar",
-  "Eng kam buyurtma", "Tezlik", "Shartlar", "Ogohlantirish", "Narx posti", "Post sanasi", "Topilgan", "Holat"];
+  "Eng kam buyurtma", "Tezlik", "Shartlar", "Ogohlantirish", "Narx posti", "Post sanasi", "Topilgan", "Holat",
+  "Sinov natijasi", "Shu adminning boshqa xizmatlari", "Adminga xabar (nusxa olib yuboring)"];
 export const GUIDE_ROWS = [
   ["Qo'llanma"],
   ["Bu jadvalni «Kanal qidiruv» boti o'zi to'ldiradi: Telegram'dan kanalga jonli odam qo'shuvchi xizmatlarni (asosan kino bot adminlari) topadi va narx postlarini o'qiydi."],
@@ -18,6 +20,10 @@ export const GUIDE_ROWS = [
   ["«Holat» ustunini o'zingiz tanlang: Bog'lanildi, Sinaldi — yaxshi, Sinaldi — yomon, Firibgar. Bot uni eslab qoladi; «Firibgar» lar ro'yxat oxiriga tushadi."],
   ["Ehtiyot bo'ling: narxlar xizmatlar e'lon qilganidek. Oldindan katta summa to'lamang — avval kichik buyurtma (1000 ta) bilan sinab ko'ring va odamlar chiqib ketmayotganini 3–7 kun kuzating."],
   ["«Ogohlantirish»: juda arzon (1000 tasi 40 000 so'mdan past) — bot bo'lishi mumkin; eski narx — post 90 kundan eski; narx o'zgardi — avvalgi narx ko'rsatiladi."],
+  ["«🧪 Sinov buyurtma»: botda xizmat kartasidan buyurtmani yozing (qaysi kanalingizga, nechta, qancha to'ladingiz). Bot kanalingiz obunachilarini 7 kun kuzatadi: nechtasi keldi, nechtasi qoldi va 1000 ta QOLGAN odam aslida necha pulga tushdi — «Sinov buyurtmalar» varag'ida. Natijaga qarab «Holat» o'zi «Sinaldi — yaxshi/yomon» bo'ladi."],
+  ["«Shu adminning boshqa xizmatlari»: aloqa (admin yoki telefon) bir xil bo'lgan boshqa kanallar. Ulardan biri «Firibgar» bo'lsa, «Ogohlantirish»da yoziladi."],
+  ["«Adminga xabar»: adminga yuboriladigan tayyor savollar (narx, botlar, tezlik, eng kam buyurtma, kafolat, to'lov). Matnni botda «💰 Odam qo'shish narxlari» → «✉️ Xabar matni» orqali o'zgartirasiz."],
+  ["«O'sish» varag'i: o'z kanallaringiz obunachilari kunma-kun (o'zgarishi bilan) va o'sha kuni berilgan sinov buyurtmalar."],
   ["Jadval har soatda yangilanadi. Yangi xizmat yoki narx o'zgarishi haqida bot kuniga bir marta xabar beradi."],
 ];
 
@@ -50,33 +56,44 @@ const AUD = { yopiq: "Yopiq (zayavka)", ochiq: "Ochiq", "": "" };
 
 export async function subsRows(db) {
   const list = await latestOffers(db, "subs");
-  return [SUBS_HEADER, ...list.map((o, i) => [
-    i + 1, txt(o.title || o.username), `https://t.me/${o.username}`, contact(o), o.method || "", AUD[o.audience] ?? o.audience,
-    Math.round(o.price), txt(o.tiers), o.min_qty || "", txt(o.speed), txt(o.conditions), txt(warn(o)), postUrl(o),
-    fmtDate(o.post_date), fmtDate(o.first_seen), SVC_STATUSES[o.svc_status] || SVC_STATUSES.yangi,
-  ])];
+  const groups = await adminGroups(db);
+  const results = await lastResults(db);
+  return [SUBS_HEADER, ...list.map((o, i) => {
+    const g = groups.get(o.username);
+    const w = [warn(o), g?.firib.length ? `shu adminning ${g.firib.map((x) => "@" + x).join(", ")} xizmati «Firibgar»` : ""].filter(Boolean).join("; ");
+    return [
+      i + 1, txt(o.title || o.username), `https://t.me/${o.username}`, contact(o), o.method || "", AUD[o.audience] ?? o.audience,
+      Math.round(o.price), txt(o.tiers), o.min_qty || "", txt(o.speed), txt(o.conditions), txt(w), postUrl(o),
+      fmtDate(o.post_date), fmtDate(o.first_seen), SVC_STATUSES[o.svc_status] || SVC_STATUSES.yangi,
+      txt(results.get(o.username) || ""), g ? g.siblings.map((x) => "@" + x).join(", ") : "", svcMessage(db, o).replace(/^[=+]+/, ""),
+    ];
+  })];
 }
 
 export async function svcTabs(db) {
   return [
     { slug: "subs", title: "Obunachi qo'shish", rows: await subsRows(db) },
+    { slug: "orders", title: "Sinov buyurtmalar", rows: await orderRows(db) },
+    { slug: "growth", title: "O'sish", rows: await growthRows(db) },
     { slug: "guide", title: "Qo'llanma", rows: GUIDE_ROWS },
   ];
 }
 
 const WIDTHS = {
-  subs: [40, 200, 220, 160, 170, 120, 120, 260, 90, 160, 220, 240, 220, 95, 95, 130],
+  subs: [40, 200, 220, 160, 170, 120, 120, 260, 90, 160, 220, 240, 220, 95, 95, 130, 260, 200, 420],
+  orders: [40, 220, 220, 100, 120, 95, 110, 90, 90, 80, 70, 80, 70, 150, 240, 110],
   guide: [1000],
 };
 
 function formatTab(t, sheetId) {
   const out = [{ repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 1, green: 0.95, blue: 0.85 }, wrapStrategy: "WRAP" } }, fields: "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)" } }];
-  WIDTHS[t.slug].forEach((px, c) => out.push({ updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
+  (WIDTHS[t.slug] || [95, ...t.rows[0].slice(1).map(() => 150)]).forEach((px, c) => out.push({ updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 }, properties: { pixelSize: px }, fields: "pixelSize" } }));
   if (t.slug === "guide") {
     out.push({ repeatCell: { range: { sheetId, startColumnIndex: 0, endColumnIndex: 1 }, cell: { userEnteredFormat: { wrapStrategy: "WRAP" } }, fields: "userEnteredFormat.wrapStrategy" } });
     return out;
   }
   const col = t.rows[0].indexOf("Holat");
+  if (col < 0) return out;
   out.push({ setDataValidation: { range: { sheetId, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
     rule: { condition: { type: "ONE_OF_LIST", values: Object.values(SVC_STATUSES).map((v) => ({ userEnteredValue: v })) }, showCustomUi: true, strict: false } } });
   return out;
@@ -92,7 +109,7 @@ export async function createSvcSheet(app) {
   tabs.forEach((t, i) => requests.push(...formatTab(t, i)));
   await api(app, "POST", `${SHEETS}/${d.spreadsheetId}:batchUpdate`, { requests });
   await app.db.set("svc_sheet_id", d.spreadsheetId);
-  await app.db.set("svc_tabs_v", 2);
+  await app.db.set("svc_tabs_v", TABS_V);
   await app.db.set("svc_sheet_url", d.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${d.spreadsheetId}/edit`);
   await writeTabs(app, d.spreadsheetId, tabs);
   return app.db.get("svc_sheet_url");
@@ -127,13 +144,31 @@ export async function pullSvcStatuses(app, id, tabs) {
   return changed.size;
 }
 
-/** Endi kerak bo'lmagan varaq («Reklama tarqatish») — bot o'zi yaratgan, bir marta olib tashlanadi. */
-async function dropOldTabs(app, id) {
-  if (app.db.get("svc_tabs_v") === 2) return;
-  const meta = await api(app, "GET", `${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`);
-  const old = (meta.sheets || []).filter((x) => x.properties.title === "Reklama tarqatish");
-  if (old.length) await api(app, "POST", `${SHEETS}/${id}:batchUpdate`, { requests: old.map((x) => ({ deleteSheet: { sheetId: x.properties.sheetId } })) });
-  await app.db.set("svc_tabs_v", 2);
+const TABS_V = 3;
+
+/**
+ * Jadval tuzilishini yangilaydi (bir marta): bot o'zi yaratgan, endi kerak bo'lmagan «Reklama tarqatish» varag'i olib tashlanadi,
+ * yangi varaqlar («Sinov buyurtmalar», «O'sish») qo'shiladi, yangi ustunlar kengligi beriladi.
+ */
+async function upgradeTabs(app, id, tabs) {
+  const v = Number(app.db.get("svc_tabs_v") || 0);
+  if (v >= TABS_V) return;
+  const meta = await api(app, "GET", `${SHEETS}/${id}?fields=sheets.properties(sheetId,title,index)`);
+  const sheets = (meta.sheets || []).map((x) => x.properties);
+  const requests = [];
+  if (v < 2) for (const x of sheets.filter((s) => s.title === "Reklama tarqatish")) requests.push({ deleteSheet: { sheetId: x.sheetId } });
+  let nextId = Math.max(10, ...sheets.map((s) => s.sheetId)) + 1;
+  const added = [];
+  tabs.forEach((t, i) => {
+    const have = sheets.find((s) => s.title === t.title);
+    if (have) { if (t.slug === "subs") added.push([t, have.sheetId]); return; }
+    const sid = nextId++;
+    requests.push({ addSheet: { properties: { sheetId: sid, title: t.title, index: i, gridProperties: { frozenRowCount: t.slug === "guide" ? 0 : 1 } } } });
+    added.push([t, sid]);
+  });
+  for (const [t, sid] of added) requests.push(...formatTab(t, sid));
+  if (requests.length) await api(app, "POST", `${SHEETS}/${id}:batchUpdate`, { requests });
+  await app.db.set("svc_tabs_v", TABS_V);
 }
 
 async function writeTabs(app, id, tabs) {
@@ -150,8 +185,9 @@ export async function syncSvcSheet(app) {
   const id = app.db.get("svc_sheet_id");
   try {
     if (!id) return { created: await createSvcSheet(app) };
-    await dropOldTabs(app, id);
-    const pulled = await pullSvcStatuses(app, id, await svcTabs(app.db));
+    const before = await svcTabs(app.db);
+    await upgradeTabs(app, id, before);
+    const pulled = await pullSvcStatuses(app, id, before);
     await writeTabs(app, id, await svcTabs(app.db));
     await app.db.set("svc_error", null);
     return { synced: true, pulled };

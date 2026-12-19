@@ -7,10 +7,12 @@ import { botStep, measureStep, verifyRefs } from "./measure.js";
 import { MT } from "./mt.js";
 import { svcDigest } from "./offers.js";
 import { svcSheetStep } from "./svcsheet.js";
-import { Bot } from "./tg.js";
+import { ordersStep, ownStep } from "./orders.js";
+import { Bot, kb } from "./tg.js";
+import { markProgress, watchStep } from "./watch.js";
 import { now } from "./util.js";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   const db = new DB(env.DB);
@@ -20,6 +22,10 @@ export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   app.notify = async (text) => {
     const admin = db.get("admin_id");
     if (admin) { try { await bot.send(admin, text); } catch { /* */ } }
+  };
+  app.notifyKb = async (text, rows) => {
+    const admin = db.get("admin_id");
+    if (admin) { try { await bot.send(admin, text, { reply_markup: kb(rows) }); } catch { /* */ } }
   };
   return app;
 }
@@ -73,6 +79,9 @@ export async function step(app, n = 0) {
   try { res.sheet = await sheetStep(app); } catch (e) { res.errors.push("jadval: " + (e.message || e)); }
   try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); }
   try { res.digest = await svcDigest(app); } catch (e) { res.errors.push("xizmatlar xabari: " + (e.message || e)); }
+  try { res.orders = await ordersStep(app, 2); } catch (e) { res.errors.push("sinov buyurtmalar: " + (e.message || e)); }
+  if (n % 10 === 3) { try { res.own = await ownStep(app, 1); } catch (e) { res.errors.push("o'z kanallar: " + (e.message || e)); } }
+  try { await markProgress(app, res); res.watch = await watchStep(app); } catch (e) { res.errors.push("kuzatuvchi: " + (e.message || e)); }
   if (n % 2880 === 5) {
     // kuniga bir marta: eski yozuvlarni tozalash
     try {

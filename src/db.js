@@ -33,6 +33,13 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS bots (username TEXT PRIMARY KEY, title TEXT, about TEXT, source TEXT, found_at INTEGER NOT NULL,
     checked_at INTEGER, refs INTEGER, err TEXT, full_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS bots_checked ON bots(checked_at)`,
+  // o'z kanallarimiz (@tezz_ishbot yuboradi) va kunlik obunachilari
+  `CREATE TABLE IF NOT EXISTS own (username TEXT PRIMARY KEY, title TEXT, subs INTEGER, at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS own_subs (username TEXT NOT NULL, day TEXT NOT NULL, subs INTEGER, PRIMARY KEY (username, day))`,
+  // odam qo'shish xizmatiga sinov buyurtma: 7 kun kuzatiladi
+  `CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, svc TEXT NOT NULL, target TEXT NOT NULL, qty INTEGER, paid REAL,
+    at INTEGER NOT NULL, base INTEGER, cur INTEGER, peak INTEGER, checked_at INTEGER NOT NULL DEFAULT 0, done_at INTEGER, verdict TEXT, note TEXT)`,
+  `CREATE INDEX IF NOT EXISTS orders_open ON orders(done_at, checked_at)`,
 ];
 
 export const DEFAULTS = {

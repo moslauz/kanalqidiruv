@@ -1,5 +1,6 @@
 // @tezz_ishbot uchun manba kanallar ro'yxati.
 // tezz_ishbot har soatda o'z manbalarini yuboradi va javobda yaroqli kanallarni oladi.
+import { saveOwn } from "./orders.js";
 import { DAY, now } from "./util.js";
 
 /** Manba bo'lishga yaroqli kanallar: faol ish kanali, asosan o'z postlari, xarom postlar kam, holati "rad" emas. */
@@ -24,6 +25,7 @@ export async function sourcesApi(app, body) {
     stmts.push([`UPDATE channels SET in_source=1 WHERE lower(username) IN (${part.map(() => "?").join(",")})`, ...part]);
   }
   await db.batch(stmts);
+  if (Array.isArray(body?.own)) await saveOwn(db, body.own);
   const channels = await eligibleSources(db);
   const rad = (await db.all("SELECT username FROM channels WHERE status='rad'")).map((r) => r.username);
   // kelishilgan kanallar — faolligidan qat'i nazar, albatta manba bo'ladi

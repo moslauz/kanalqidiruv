@@ -6,6 +6,7 @@ import { randomCode } from "./app.js";
 import { MTError } from "./mt.js";
 import { fmtMoney, parseOffer, saveOffers, SVC_STATUSES } from "./offers.js";
 import { REGIONS, TABS, rname } from "./regions.js";
+import { adminGroups, cleanUser, createOrder, DEFAULT_SVC_MSG, ORDER_DAYS, orderResult, resultLine, svcMessage, verdict } from "./orders.js";
 import { latestOffers, syncSvcSheet } from "./svcsheet.js";
 import { kb } from "./tg.js";
 import { DAY, esc, fmtDate, fmtNum, now } from "./util.js";
@@ -146,8 +147,67 @@ async function onCallback(ctx, data) {
       if (SVC_STATUSES[code]) await ctx.db.run("UPDATE channels SET svc_status=?, svc_status_at=? WHERE username=?", code, now(), u);
       return cardView(ctx, u);
     }
+    // ---- sinov buyurtma
+    case "ob": return orderStart(ctx, args[0]);
+    case "ob2": {
+      const own = await ownList(ctx.db);
+      const target = own[Number(args[1])]?.username;
+      if (!target) return orderStart(ctx, args[0]);
+      return ctx.ask("ord_qty", `🧪 @${esc(args[0])} → @${esc(target)}\n\n<b>Nechta odam</b> buyurtma qildingiz? Faqat sonini yozing, masalan <code>1000</code>.`, { svc: args[0], target });
+    }
+    case "obo": return ctx.ask("ord_target", "🧪 Odam qo'shiladigan kanalingiz @username'ini yoki havolasini yuboring.", { svc: args[0] });
+    case "ol": return ordersView(ctx);
+    case "ox": return ctx.show(`Sinov buyurtma #${esc(args[0])} o'chirilsinmi? (Xizmat kanali o'chmaydi, faqat shu buyurtma yozuvi.)`, kb([[["✅ Ha, o'chirish", `oxy:${args[0]}`], ["❌ Yo'q", "ol"]]]));
+    case "oxy": await ctx.db.run("DELETE FROM orders WHERE id=?", Number(args[0])); return ordersView(ctx, "🗑 Buyurtma yozuvi o'chirildi.");
+    // ---- adminga xabar
+    case "am": return adminMsgView(ctx, args[0]);
+    case "smt": return ctx.show(["✉️ <b>Adminga xabar matni</b> — xizmat kartasida va jadvalning «Adminga xabar» ustunida chiqadi.",
+      "<code>{kanal}</code> o'rniga xizmat kanali, <code>{narx}</code> o'rniga e'londagi narx qo'yiladi.", "", `<pre>${esc(ctx.db.get("svc_msg_text") || DEFAULT_SVC_MSG)}</pre>`].join("\n"),
+      kb([[["✏️ O'zgartirish", "sme"], ["♻️ Standart", "smd"]], [["⬅️ Orqaga", "sv"]]]));
+    case "sme": return ctx.ask("svc_msg", "✏️ Yangi xabar matnini yuboring. <code>{kanal}</code> va <code>{narx}</code> ishlatishingiz mumkin.");
+    case "smd": await ctx.db.set("svc_msg_text", null); return svcView(ctx, "♻️ Standart xabar matni tiklandi.");
     default: return menu(ctx);
   }
+}
+
+const ownList = (db) => db.all("SELECT username, title, subs FROM own ORDER BY username LIMIT 20");
+
+async function orderStart(ctx, svc) {
+  const own = await ownList(ctx.db);
+  const rows = own.map((o, i) => [[`📢 ${o.title || "@" + o.username}${o.subs != null ? ` (${o.subs})` : ""}`, `ob2:${svc}:${i}`]]);
+  rows.push([["✍️ Boshqa kanal", `obo:${svc}`]], [["⬅️ Orqaga", `cd:${svc}`]]);
+  return ctx.show([`🧪 <b>Sinov buyurtma</b> — @${esc(svc)}`, "",
+    "Xizmatga kichik buyurtma bering (masalan 1000 ta) va shu yerga yozing. Bot kanalingiz obunachilarini " + ORDER_DAYS + " kun kuzatadi va aytadi:",
+    "• nechta odam keldi, nechtasi qoldi;", "• 1000 ta QOLGAN odam aslida necha pulga tushdi;", "• xizmat holati o'zi «Sinaldi — yaxshi/yomon» bo'ladi.", "",
+    "Yaxshisi: buyurtma boshlanishidan oldin yozing (hozirgi obunachilar soni boshlang'ich deb olinadi).", "",
+    "Qaysi kanalingizga odam qo'shiladi?"].join("\n"), kb(rows));
+}
+
+async function ordersView(ctx, note = "") {
+  const rows = await ctx.db.all("SELECT * FROM orders ORDER BY done_at IS NOT NULL, at DESC LIMIT 15");
+  const lines = ["🧪 <b>Sinov buyurtmalar</b>", ""];
+  const btn = [];
+  if (!rows.length) lines.push("<i>Hali yo'q. Xizmat kartasida «🧪 Sinov buyurtma» tugmasini bosing.</i>");
+  for (const o of rows) {
+    const head = `#${o.id} @${esc(o.svc)} → @${esc(o.target)} · ${o.qty} ta · ${fmtMoney(o.paid)} · ${fmtDate(o.at)}`;
+    if (o.done_at) lines.push(`✅ ${head}`, `   ${esc(resultLine(o))} — <b>${esc(verdict(o).text)}</b>`);
+    else {
+      const r = orderResult(o);
+      lines.push(`⏳ ${head}`, `   ${Math.floor((now() - o.at) / DAY)}/${ORDER_DAYS} kun · boshida ${o.base ?? "—"}, hozir ${o.cur ?? "—"}${r ? ` (keldi ${r.arrived})` : ""}`);
+    }
+    btn.push([`❌ #${o.id}`, `ox:${o.id}`]);
+  }
+  if (note) lines.push("", note);
+  return ctx.show(lines.join("\n"), kb([...grid(btn, (x) => x, 4), [["⬅️ Orqaga", "sv"]]]));
+}
+
+async function adminMsgView(ctx, u) {
+  const o = (await latestOffers(ctx.db, "subs")).find((x) => x.username === u) || { username: u };
+  const contacts = String([o.contacts, o.admin].filter(Boolean).join(",")).split(/[,\s]+/).map((x) => x.replace(/^@/, ""))
+    .filter((x, i, a) => /^[A-Za-z]\w{3,31}$/.test(x) && !/bot$/i.test(x) && a.indexOf(x) === i).slice(0, 3);
+  const rows = contacts.map((c) => [[`💬 @${c} ga yozish`, `https://t.me/${c}`]]);
+  rows.push([["✏️ Matnni o'zgartirish", "smt"]], [["⬅️ Orqaga", `cd:${u}`]]);
+  return ctx.show(["✉️ <b>Adminga xabar</b> — matnni bosib nusxa oling va adminga yuboring:", "", `<pre>${esc(svcMessage(ctx.db, o))}</pre>`].join("\n"), kb(rows));
 }
 
 function grid(items, fn, cols = 2) {
@@ -157,6 +217,20 @@ function grid(items, fn, cols = 2) {
 }
 
 // ---------------------------------------------------------------- ekranlar
+/** «120 000», «120k», «120 ming», «1,5 mln» → son. */
+export function parseAmount(text) {
+  const s = String(text || "").toLowerCase().replace(/so'?m|сум|uzs/g, "").trim();
+  const m = /^([\d\s.,]+)\s*(k|ming|минг|тыс\S*|mln|million|млн)?$/.exec(s);
+  if (!m) return null;
+  let num = m[1].replace(/\s/g, "");
+  if (m[2] && /^\d+[.,]\d{1,2}$/.test(num)) num = num.replace(",", ".");
+  else num = num.replace(/[.,]/g, "");
+  const n = Number(num);
+  if (!Number.isFinite(n)) return null;
+  const mul = !m[2] ? 1 : /^(k|ming|минг|тыс)/.test(m[2]) ? 1e3 : 1e6;
+  return Math.round(n * mul);
+}
+
 async function statusView(ctx) {
   const { db } = ctx;
   const t = now();
@@ -192,6 +266,11 @@ async function statusView(ctx) {
     lines.push(`Oxirgi amal: ${name} «${esc(last.arg || "")}» — ${last.error ? "❌ " + esc(last.error) : `${last.found} ta kanal, ${last.added} ta yangi`} (${fmtDate(last.at, true)})`);
   }
   if (skip > t) lines.push(`⏳ Telegram cheklovi: qidiruv ${fmtDate(skip, true)} da davom etadi.`);
+  const own = await db.one("SELECT COUNT(*) AS n FROM own");
+  const ord = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN done_at IS NULL THEN 1 ELSE 0 END) AS open FROM orders");
+  lines.push("", `📢 O'z kanallarimiz: ${own?.n || 0} · 🧪 sinov buyurtmalar: ${ord?.n || 0} (kuzatilmoqda: ${ord?.open || 0})`);
+  const alerts = Object.values(db.get("alerts") || {});
+  lines.push(alerts.length ? `🚨 Ochiq muammolar: ${alerts.map((a) => esc(a.title.replace(/<[^>]+>/g, ""))).join("; ")}` : "✅ Kuzatuvchi: muammo yo'q");
   if (db.get("paused")) lines.push("⏸ Bot to'xtatilgan.");
   return ctx.show(lines.join("\n"), kb([[["🔄 Yangilash", "h"]], [["⬅️ Orqaga", "m"]]]));
 }
@@ -265,6 +344,7 @@ async function svcView(ctx, note = "") {
   const rows = [];
   if (url) rows.push([["📄 Jadvalni ochish", url]]);
   rows.push([[db.get("g_refresh") ? (url ? "🔄 Jadvalni yangilash" : "📄 Jadval yaratish") : "🔗 Google'ni ulash", db.get("g_refresh") ? "svs" : "sh"]]);
+  rows.push([["🧪 Sinov buyurtmalar", "ol"], ["✉️ Xabar matni", "smt"]]);
   rows.push([["➕ Xizmat qo'shish", "add"], ["🔄 Yangilash", "sv"]], [["⬅️ Orqaga", "m"]]);
   return ctx.show(lines.join("\n"), kb(rows));
 }
@@ -322,11 +402,17 @@ async function cardView(ctx, username, note = "") {
     for (const o of offers) {
       lines.push(`• 1000 ta odam: <b>${fmtMoney(o.price)}</b> (${esc(o.method || "")}) — ${esc(o.tiers || "")}`);
     }
+    const g = (await adminGroups(ctx.db)).get(c.username);
+    if (g) lines.push("", `👥 Shu adminning boshqa xizmatlari: ${g.siblings.map((x) => "@" + esc(x)).join(", ")}`);
+    if (g?.firib.length) lines.push(`⚠️ Ulardan ${g.firib.map((x) => "@" + esc(x)).join(", ")} «Firibgar» deb belgilangan — ehtiyot bo'ling!`);
+    const ords = await ctx.db.all("SELECT * FROM orders WHERE svc=? ORDER BY at DESC LIMIT 3", c.username);
+    if (ords.length) lines.push("", "🧪 <b>Sinov buyurtmalar:</b>", ...ords.map((o) => `• ${fmtDate(o.at)} → @${esc(o.target)}, ${o.qty} ta: ${o.done_at ? esc(resultLine(o)) : `kuzatilmoqda (boshida ${o.base ?? "—"}, hozir ${o.cur ?? "—"})`}`));
   }
   if (note) lines.push("", note);
   if (c.is_svc) {
     const ss = Object.entries(SVC_STATUSES).map(([k, v]) => [(c.svc_status === k ? "• " : "") + v, `ss:${c.username}:${k}`]);
-    return ctx.show(lines.join("\n"), kb([...grid(ss, (x) => x, 2), [["🔄 Qayta o'lchash", `re:${c.username}`], ["💰 Narxlar", "sv"]], [["⬅️ Menyu", "m"]]]));
+    return ctx.show(lines.join("\n"), kb([...grid(ss, (x) => x, 2), [["🧪 Sinov buyurtma", `ob:${c.username}`], ["✉️ Adminga xabar", `am:${c.username}`]],
+      [["🔄 Qayta o'lchash", `re:${c.username}`], ["💰 Narxlar", "sv"]], [["⬅️ Menyu", "m"]]]));
   }
   const st = Object.entries(STATUSES).map(([k, v]) => [(c.status === k ? "• " : "") + v, `st:${c.username}:${k}`]);
   return ctx.show(lines.join("\n"), kb([...grid(st, (x) => x, 3), [["📍 Viloyat", `rgp:${c.username}`], ["🔄 Qayta o'lchash", `re:${c.username}`]], [["⬅️ Menyu", "m"]]]));
@@ -403,6 +489,35 @@ const INPUTS = {
     return sheetView(ctx, "✅ Saqlandi. Endi «🔗 Google'ni ulash» ni bosing.");
   },
   ch_add: (ctx, st, msg) => addChannels(ctx, msg),
+  ord_target: async (ctx, st, msg) => {
+    const { users } = usernamesFrom(msg);
+    if (!users.length) return ctx.reply("Kanal @username'ini yoki t.me havolasini yuboring.");
+    await ctx.db.setState(ctx.chatId, { action: "ord_qty", svc: st.svc, target: cleanUser(users[0]) });
+    return ctx.reply(`🧪 @${esc(st.svc)} → @${esc(users[0])}\n\n<b>Nechta odam</b> buyurtma qildingiz? Faqat sonini yozing, masalan <code>1000</code>.\n\n<i>Bekor qilish: /cancel</i>`);
+  },
+  ord_qty: async (ctx, st, msg) => {
+    const qty = parseAmount(msg.text);
+    if (!qty || qty < 10 || qty > 1e6) return ctx.reply("Sonini yozing, masalan <code>1000</code>.");
+    await ctx.db.setState(ctx.chatId, { ...st, action: "ord_paid", qty });
+    return ctx.reply("💵 <b>Qancha to'ladingiz</b> (so'mda)? Masalan <code>120000</code> yoki <code>120 ming</code>. Hali to'lamagan bo'lsangiz — kelishilgan summani yozing.\n\n<i>Bekor qilish: /cancel</i>");
+  },
+  ord_paid: async (ctx, st, msg) => {
+    const paid = parseAmount(msg.text);
+    if (paid == null || paid < 0 || paid > 1e10) return ctx.reply("Summani raqamda yozing, masalan <code>120000</code>.");
+    await ctx.db.setState(ctx.chatId, null);
+    const r = await createOrder(ctx.app, { svc: st.svc, target: st.target, qty: st.qty, paid });
+    return ctx.reply([`✅ Sinov buyurtma #${r.id} yozildi: @${esc(st.svc)} → @${esc(st.target)}, ${st.qty} ta, ${fmtMoney(paid)}.`,
+      r.base != null ? `Hozirgi obunachilar: <b>${r.base}</b> — boshlang'ich deb olindi.` : "⚠️ Kanal obunachilarini o'qib bo'lmadi (kanal ochiq bo'lishi kerak). Bot keyinroq yana urinadi.",
+      `Bot har 6 soatda tekshiradi, ${ORDER_DAYS} kundan keyin natijani yuboradi.`].join("\n"),
+      kb([[["🧪 Buyurtmalar", "ol"], ["📢 Xizmat kartasi", `cd:${st.svc}`]]]));
+  },
+  svc_msg: async (ctx, st, msg) => {
+    const v = (msg.text || "").trim();
+    if (v.length < 20 || v.length > 3000) return ctx.reply("Matn 20–3000 belgi bo'lsin.");
+    await ctx.db.set("svc_msg_text", v);
+    await ctx.db.setState(ctx.chatId, null);
+    return svcView(ctx, "✅ Xabar matni saqlandi. Jadvalda keyingi yangilanishda chiqadi.");
+  },
   card: async (ctx, st, msg) => {
     const { users } = usernamesFrom(msg);
     if (!users.length) return ctx.reply("@username yoki t.me havolasini yuboring.");
