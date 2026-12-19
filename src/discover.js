@@ -27,7 +27,7 @@ export async function nextOp(db, counter) {
   }
   const slot = counter % 8;
   if (slot === 1) {
-    const ch = await recsOf("is_job=1", "ppd DESC");
+    const ch = await recsOf("is_job=1 AND region IS NOT NULL AND region<>'noma'", "ppd DESC");
     if (ch) return { op: "recs", arg: ch.username };
   }
   if (slot === 3) {
@@ -52,7 +52,7 @@ export async function nextOp(db, counter) {
   const kw = await db.one(`SELECT q FROM (SELECT q, custom, last_run, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY last_run, rowid) AS rn
     FROM keywords WHERE last_run<?) ORDER BY custom DESC, rn, last_run, kind LIMIT 1`, now() - KEYWORD_REPEAT);
   if (kw) return { op: "search", arg: kw.q };
-  const ch = await recsOf("is_job=1", "ppd DESC");
+  const ch = await recsOf("is_job=1 AND region IS NOT NULL AND region<>'noma'", "ppd DESC");
   if (ch) return { op: "recs", arg: ch.username };
   return null;
 }
