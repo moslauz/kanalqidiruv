@@ -22,7 +22,7 @@ export async function nextOp(db, counter) {
     const k = await db.one(`SELECT q FROM keywords WHERE kind IN ('kino','xizmat') AND last_run<? ORDER BY custom DESC, kind=? DESC, last_run, rowid LIMIT 1`,
       now() - KEYWORD_REPEAT, first);
     if (k) return { op: "search", arg: k.q };
-    const ch = await recsOf("(is_kino=1 OR is_svc=1)", "is_svc DESC, subs DESC");
+    const ch = await recsOf("(is_kino=1 OR is_svc=1)", "is_svc DESC, lang='uz' DESC, subs DESC");
     if (ch) return { op: "recs", arg: ch.username };
   }
   const slot = counter % 8;
@@ -32,7 +32,7 @@ export async function nextOp(db, counter) {
   }
   if (slot === 3) {
     // kino kanallarga o'xshash kanallar — har biri o'nlab yangi kino kanal (va ularning botlari)
-    const ch = await recsOf("(is_kino=1 OR is_svc=1)", "is_svc DESC, subs DESC");
+    const ch = await recsOf("(is_kino=1 OR is_svc=1)", "is_svc DESC, lang='uz' DESC, subs DESC");
     if (ch) return { op: "recs", arg: ch.username };
   }
   if (slot === 5) {

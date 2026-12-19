@@ -198,15 +198,33 @@ export async function verifyRefs(app, limit = 10) {
   const { db, bot } = app;
   // kino bot tavsifidan kelganlar birinchi (zanjir navbati minglab bo'lishi mumkin)
   const rows = await db.all("SELECT username, src FROM refs WHERE kind='pending' ORDER BY src IS NULL, at LIMIT ?", limit);
-  const out = { checked: 0, channels: 0 };
+  const out = { checked: 0, channels: 0, via: { bot: 0, tme: 0 } };
   for (const { username, src } of rows) {
-    let kind = "other";
-    try {
-      const chat = await bot.call("getChat", { chat_id: "@" + username });
-      if (chat?.type === "channel") kind = "channel";
-    } catch (e) {
-      if (e.code === 429) break;
-      if (e.code === 0) break; // aloqa yo'q — keyinroq
+    let kind = null;
+    // 1) Bot API (tez). Telegram nom bo'yicha qidirishni cheklasa (429) — ko'rsatilgan vaqtgacha t.me orqali
+    if (now() >= Number(db.get("refs_api_skip_until") || 0)) {
+      try {
+        const chat = await bot.call("getChat", { chat_id: "@" + username });
+        kind = chat?.type === "channel" ? "channel" : "other";
+        out.via.bot++;
+      } catch (e) {
+        if (e.code === 429) await db.set("refs_api_skip_until", now() + Math.max(Number(e.retryAfter) || 0, 600));
+        else if (e.code === 400) { kind = "other"; out.via.bot++; } // chat not found — odam, bot yoki yo'q nom
+        // boshqa xato — t.me orqali
+      }
+    }
+    // 2) t.me/s/<nom>: ochiq kanal bo'lsa sahifa chiqadi, odam/bot/yopiq bo'lsa — yo'q
+    if (!kind) {
+      if (now() < Number(db.get("tme_skip_until") || 0)) break;
+      try {
+        await fetchPage(username, { fetchImpl: app.fetch });
+        kind = "channel";
+      } catch (e) {
+        if (e.kind === "limit") { await db.set("tme_skip_until", now() + 300); break; }
+        if (e.kind !== "missing") break; // aloqa yo'q — keyinroq
+        kind = "other";
+      }
+      out.via.tme++;
     }
     await db.run("UPDATE refs SET kind=?, at=? WHERE username=?", kind, now(), username);
     if (kind === "channel") { out.channels += await db.addCandidates([username], src || "zanjir"); }

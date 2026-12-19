@@ -725,3 +725,17 @@ test("holat oynasida kino botlar va xizmatlar soni", async () => {
   assert.match(tg.last().text, /kino botlar: 2 \(tavsifi o'qilgan: 0\)/);
   assert.match(tg.last().text, /Kino so'zlari: 0 \/ 73/);
 });
+
+test("tekshirish navbati: Bot API cheklasa (429) t.me orqali davom etadi", async () => {
+  const { app, tme, tg } = await setup();
+  const orig = tg.handle.bind(tg);
+  tg.handle = (method, body) => (method === "getChat" ? { __error: [429, "Too Many Requests: retry after 40000", 40000] } : orig(method, body));
+  tme.add("ochiq_kanal", { title: "Ochiq", subs: 10 });
+  await app.db.addRefs(["ochiq_kanal", "oddiy_odam"], "kinobot");
+  const r = await verifyRefs(app, 10);
+  assert.equal(r.checked, 2);
+  assert.equal(r.via.tme, 2);
+  assert.ok(app.db.get("refs_api_skip_until") > now() + 30000);
+  assert.equal((await app.db.one("SELECT source FROM channels WHERE username='ochiq_kanal'")).source, "kinobot");
+  assert.equal((await app.db.one("SELECT kind FROM refs WHERE username='oddiy_odam'")).kind, "other");
+});

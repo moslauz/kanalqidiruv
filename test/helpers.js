@@ -88,7 +88,7 @@ export function makeFetch(tme, tg) {
       const method = u.pathname.split("/").pop();
       const body = init.body ? JSON.parse(init.body) : {};
       const result = tg.handle(method, body);
-      if (result?.__error) return Response.json({ ok: false, error_code: result.__error[0], description: result.__error[1] });
+      if (result?.__error) return Response.json({ ok: false, error_code: result.__error[0], description: result.__error[1], parameters: result.__error[2] ? { retry_after: result.__error[2] } : undefined });
       return Response.json({ ok: true, result });
     }
     throw new Error("kutilmagan so'rov: " + url);
