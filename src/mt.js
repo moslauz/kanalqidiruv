@@ -185,6 +185,15 @@ export class MT {
     });
   }
 
+  /** Botning to'liq tavsifi (ilovada ko'rinadigan "about" va "What can this bot do?"). */
+  botInfo(username) {
+    return this.run(async (c, Api) => {
+      const r = await c.invoke(new Api.users.GetFullUser({ id: username }));
+      const f = r.fullUser || {};
+      return { about: f.about || "", description: f.botInfo?.description || "" };
+    });
+  }
+
   /** Telegram'ning "o'xshash kanallar" tavsiyalari. */
   recommendations(username) {
     return this.run(async (c, Api) => {

@@ -63,14 +63,14 @@ function firstPrice(s, usdRate, min = 1000) {
  * {subs: [{method, audience, price, tiers}], ads: [{where, price, tiers, reach}], min_qty, speed, warnings, conditions, contacts}
  * subs.price — 1000 ta odam narxi, ads.price — 1 ta reklama narxi (so'm).
  */
-export function parseOffer(text, { self = "", usdRate = 12800 } = {}) {
+export function parseOffer(text, { self = "", usdRate = 12800, viaBot: botHint = false } = {}) {
   const raw = String(text || "");
   const t = norm(raw);
   if (t.length < 30 || !SVC_RE.test(t)) return null;
   const fakePost = FAKE_RE.test(t) && !LIVE_RE.test(t);
   if (fakePost) return null;
   // odamlar bot (ko'pincha kino bot) majburiy obunasi orqali keladimi
-  const viaBot = /majburiy|обязательн|kanal\s+ulash|bot\w*\s+(?:orqali|ga\s+ulash)|botimiz|botida|бот\w*\s+(?:орқали|через)|через\s+бот/.test(t);
+  const viaBot = botHint || /majburiy|обязательн|kanal\s+ulash|bot\w*\s+(?:orqali|ga\s+ulash)|botimiz|botida|бот\w*\s+(?:орқали|через)|через\s+бот/.test(t);
   const methodOf = (closed) => (closed ? (viaBot ? "Zayavka (bot orqali)" : "Zayavka") : viaBot ? "Majburiy obuna (bot orqali)" : "Odam qo'shish");
   const lines = t.split(/\n+/).map((l) => l.trim()).filter(Boolean);
   const subs = new Map();
@@ -174,13 +174,13 @@ export const fmtMoney = (n) => (n == null ? "" : String(Math.round(n)).replace(/
  * Kanal postlaridan narxlarni bazaga yozadi. Narx o'zgarsa yoki yangi xizmat topilsa — voqea saqlanadi.
  * Qaytaradi: topilgan narx guruhlari soni.
  */
-export async function saveOffers(db, username, posts) {
+export async function saveOffers(db, username, posts, { viaBot = false } = {}) {
   const usdRate = Number(db.get("usd_rate")) || 12800;
   const t = now();
   const found = [];
   for (const p of posts.slice(-40)) {
     if (!p.text) continue;
-    const o = parseOffer(p.text, { self: username, usdRate });
+    const o = parseOffer(p.text, { self: username, usdRate, viaBot });
     if (!o) continue;
     const common = { post_id: p.id, post_date: p.date || null, min_qty: o.min_qty, speed: o.speed,
       warnings: o.warnings.join(", "), conditions: o.conditions.join(", "), contacts: o.contacts.join(", ") };

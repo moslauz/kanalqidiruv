@@ -31,7 +31,7 @@ export const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS offers_kind ON offers(kind, price)`,
   // kino va boshqa botlar: tavsifida (t.me/<bot> sahifasi) ko'pincha egasining kanali yoki reklama admini bo'ladi
   `CREATE TABLE IF NOT EXISTS bots (username TEXT PRIMARY KEY, title TEXT, about TEXT, source TEXT, found_at INTEGER NOT NULL,
-    checked_at INTEGER, refs INTEGER, err TEXT)`,
+    checked_at INTEGER, refs INTEGER, err TEXT, full_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS bots_checked ON bots(checked_at)`,
 ];
 
@@ -43,7 +43,7 @@ export const DEFAULTS = {
   paused: false,
   measure_batch: 3,       // har 30 soniyada nechta kanal o'lchanadi
   recheck_hours: 24,      // ish kanallari qayta o'lchanishi
-  mt_interval_sec: 150,   // Telegram qidiruvi so'rovlari orasidagi vaqt
+  mt_interval_sec: 60,    // Telegram qidiruvi so'rovlari orasidagi vaqt (FLOOD_WAIT bo'lsa o'zi kutadi)
   mt_skip_until: 0,
   mt_session: null, mt_api_id: null, mt_api_hash: null, mt_phone: null, mt_me: null,
   mt_last: null, mt_error: null,
@@ -72,7 +72,8 @@ export class DB {
     await this.d1.batch(SCHEMA.map((s) => this.d1.prepare(s)));
     for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE channels ADD COLUMN is_svc INTEGER NOT NULL DEFAULT 0", "ALTER TABLE channels ADD COLUMN svc_status TEXT NOT NULL DEFAULT 'yangi'",
-      "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER", "ALTER TABLE refs ADD COLUMN src TEXT"]) {
+      "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER", "ALTER TABLE refs ADD COLUMN src TEXT",
+      "ALTER TABLE bots ADD COLUMN full_at INTEGER", "ALTER TABLE channels ADD COLUMN is_kino INTEGER NOT NULL DEFAULT 0"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
   }

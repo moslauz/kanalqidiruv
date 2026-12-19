@@ -165,6 +165,11 @@ async function statusView(ctx) {
     SUM(CASE WHEN found_at>=? THEN 1 ELSE 0 END) AS today FROM channels`, t, t - DAY);
   const per = await db.all("SELECT region, COUNT(*) AS n FROM channels WHERE is_job=1 AND closed=0 GROUP BY region ORDER BY n DESC");
   const kw = await db.one("SELECT COUNT(*) AS n, SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) AS done FROM keywords");
+  const kino = await db.one(`SELECT (SELECT COUNT(*) FROM channels WHERE is_kino=1) AS ch, (SELECT COUNT(*) FROM channels WHERE is_svc=1) AS svc,
+    (SELECT COUNT(*) FROM bots) AS bots, (SELECT COUNT(*) FROM bots WHERE checked_at IS NOT NULL) AS bdone,
+    (SELECT COUNT(*) FROM channels WHERE source='kinobot') AS fromBots, (SELECT COUNT(*) FROM refs WHERE kind='pending' AND src IS NOT NULL) AS refq,
+    (SELECT COUNT(*) FROM keywords WHERE kind='kino') AS kn, (SELECT SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) FROM keywords WHERE kind='kino') AS kdone,
+    (SELECT COUNT(*) FROM keywords WHERE kind='xizmat') AS xn, (SELECT SUM(CASE WHEN last_run>0 THEN 1 ELSE 0 END) FROM keywords WHERE kind='xizmat') AS xdone`) || {};
   const me = db.get("mt_me");
   const last = db.get("mt_last");
   const skip = Number(db.get("mt_skip_until") || 0);
@@ -174,11 +179,16 @@ async function statusView(ctx) {
     `Tekshirilgan: ${fmtNum(tot.checked || 0)} · navbatda: ${fmtNum(tot.due || 0)}`,
     `Ish/vakansiya kanallari: <b>${fmtNum(tot.jobs || 0)}</b>`, "",
     per.length ? per.map((r) => `• ${esc(rname(r.region))}: ${r.n}`).join("\n") : "<i>Hali ish kanali topilmadi.</i>", "",
-    `🔤 Kalit so'zlar: ${kw.done || 0} / ${kw.n || 0} qidirildi`,
+    `🔤 Kalit so'zlar: ${kw.done || 0} / ${kw.n || 0} qidirildi`, "",
+    "🎬 <b>Kino botlar va odam qo'shish xizmatlari</b>",
+    `Kino kanallar: ${fmtNum(kino.ch || 0)} · kino botlar: ${fmtNum(kino.bots || 0)} (tavsifi o'qilgan: ${fmtNum(kino.bdone || 0)})`,
+    `Bot tavsifidan kelgan kanallar: ${fmtNum(kino.fromBots || 0)} · tekshirish navbatida: ${fmtNum(kino.refq || 0)}`,
+    `Narxi topilgan xizmatlar: <b>${fmtNum(kino.svc || 0)}</b>`,
+    `Kino so'zlari: ${kino.kdone || 0} / ${kino.kn || 0} · xizmat so'zlari: ${kino.xdone || 0} / ${kino.xn || 0}`, "",
     `🔑 Profil: ${me ? `ulangan (${esc(me.name || "")}${me.username ? " @" + esc(me.username) : ""})` : "ulanmagan — Telegram qidiruvi ishlamayapti"}`,
   ];
   if (last?.op && last.op !== "-") {
-    const name = { search: "qidiruv", recs: "o'xshash kanallar", chatlist: "papka", hashtag: "heshteg" }[last.op] || last.op;
+    const name = { search: "qidiruv", recs: "o'xshash kanallar", chatlist: "papka", hashtag: "heshteg", botinfo: "bot tavsifi" }[last.op] || last.op;
     lines.push(`Oxirgi amal: ${name} «${esc(last.arg || "")}» — ${last.error ? "❌ " + esc(last.error) : `${last.found} ta kanal, ${last.added} ta yangi`} (${fmtDate(last.at, true)})`);
   }
   if (skip > t) lines.push(`⏳ Telegram cheklovi: qidiruv ${fmtDate(skip, true)} da davom etadi.`);

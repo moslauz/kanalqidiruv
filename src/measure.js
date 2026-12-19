@@ -50,20 +50,27 @@ export async function botStep(app, limit = 1) {
     const html = r.status === 200 ? await r.text() : "";
     const title = /<div class="tgme_page_title"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1];
     const aboutHtml = /<div class="tgme_page_description[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] || "";
-    const about = htmlText(aboutHtml);
-    const users = new Set(refsIn(aboutHtml).users);
-    for (const m of about.matchAll(/(?<![\w@.])@([A-Za-z]\w{3,31})\b/g)) users.add(m[1].toLowerCase());
-    users.delete(username);
-    const list = [...users].filter((x) => !x.endsWith("bot")).slice(0, 10);
-    await db.addRefs(list, "kinobot");
-    // tavsifdagi boshqa botlar ham navbatga
-    await db.addBots([...about.matchAll(/@([A-Za-z]\w{2,29}bot)\b/gi)].map((m) => m[1]).filter((x) => x.toLowerCase() !== username), "bot:" + username);
-    await db.run("UPDATE bots SET title=?, about=?, checked_at=?, refs=?, err=? WHERE username=?",
-      title ? htmlText(title).slice(0, 120) : null, about.slice(0, 500), now(), list.length, r.status === 200 ? null : `t.me ${r.status}`, username);
+    out.refs += await applyBotText(db, username, htmlText(aboutHtml), aboutHtml);
+    await db.run("UPDATE bots SET title=?, checked_at=?, err=? WHERE username=?",
+      title ? htmlText(title).slice(0, 120) : null, now(), r.status === 200 ? null : `t.me ${r.status}`, username);
     out.checked++;
-    out.refs += list.length;
   }
   return out;
+}
+
+/** Bot tavsifidagi kanal/admin nomlari tekshirish navbatiga, boshqa botlar — botlar navbatiga. Qaytaradi: nomlar soni. */
+export async function applyBotText(db, username, about, aboutHtml = "", { full = false } = {}) {
+  const users = new Set(refsIn(aboutHtml).users);
+  for (const m of String(about).matchAll(/(?:t|telegram)\.me\/([A-Za-z]\w{3,31})/gi)) users.add(m[1].toLowerCase());
+  for (const m of String(about).matchAll(/(?<![\w@.])@([A-Za-z]\w{3,31})\b/g)) users.add(m[1].toLowerCase());
+  users.delete(username);
+  const list = [...users].filter((x) => !x.endsWith("bot") && !["addlist", "joinchat"].includes(x)).slice(0, 10);
+  await db.addRefs(list, "kinobot");
+  await db.addBots([...users].filter((x) => x.endsWith("bot")), "bot:" + username);
+  const prev = full ? await db.one("SELECT about, refs FROM bots WHERE username=?", username) : null;
+  const text = full && prev?.about ? `${prev.about}\n${about}` : about;
+  await db.run("UPDATE bots SET about=?, refs=? WHERE username=?", text.slice(0, 800), list.length + (full ? prev?.refs || 0 : 0), username);
+  return list.length;
 }
 
 /** Kanal o'z postiga bergan havolalar (ko'rilmagan, eskiroq postlar). */
@@ -148,23 +155,24 @@ export async function measureChannel(app, row) {
   }
   // ish kanali bo'lmasa — odam qo'shish / reklama xizmati narxlari bormi
   let isSvc = 0;
+  const isKino = !job.isJob && KINO_RE.test(`${info.title || ""} ${info.about || ""} ${u}`) ? 1 : 0;
   if (!job.isJob) {
     // kino kanallar o'z botini ko'rsatadi — bot tavsifida esa egasining (xizmat) kanali bo'ladi
-    if (KINO_RE.test(`${info.title || ""} ${info.about || ""} ${u}`)) {
+    if (isKino) {
       const bots = new Set();
       for (const src of [info.about, ...posts.slice(-20).map((p) => p.text)]) for (const m of String(src || "").matchAll(/@([A-Za-z]\w{2,29}bot)\b/gi)) bots.add(m[1]);
       for (const src of [info.aboutHtml, ...posts.slice(-20).map((p) => p.html)]) for (const m of String(src || "").matchAll(/t\.me\/([A-Za-z]\w{2,29}bot)\b/gi)) bots.add(m[1]);
       try { await db.addBots([...bots].slice(0, 10), "kanal:" + u); } catch { /* */ }
     }
     try {
-      isSvc = (await saveOffers(db, u, posts)) > 0 ? 1 : 0;
+      isSvc = (await saveOffers(db, u, posts, { viaBot: isKino })) > 0 ? 1 : 0;
       // narxlar eski postda bo'lsa: tavsif yoki postlardagi o'z postiga havola (masalan "Narxlar: t.me/kanal/15")
       if (!isSvc) {
         const ids = ownPostLinks(u, [info.aboutHtml, info.about, ...posts.slice(-20).map((p) => p.html)], posts);
         for (const id of ids.slice(0, 2)) {
           const page = await fetchPage(u, { before: id + 1, fetchImpl: app.fetch });
           const p = page.posts.filter((x) => x.id === id);
-          if (p.length && (await saveOffers(db, u, p)) > 0) { isSvc = 1; break; }
+          if (p.length && (await saveOffers(db, u, p, { viaBot: isKino })) > 0) { isSvc = 1; break; }
         }
       }
     } catch { /* narx tahlili o'lchashni to'xtatmasin */ }
@@ -174,11 +182,11 @@ export async function measureChannel(app, row) {
   const next = job.isJob || isSvc ? t + hours * 3600 : t + 30 * DAY;
   await db.run(
     `UPDATE channels SET title=?, about=?, subs=?, region=?, lang=?, is_job=?, job_score=?, sample=?, posts_7d=?, ppd=?,
-     avg_views=?, engagement=?, last_post_at=?, haram=?, original=?, admin=?, is_svc=?, checked_at=?, next_check=?, fails=0, err=NULL, closed=0
+     avg_views=?, engagement=?, last_post_at=?, haram=?, original=?, admin=?, is_svc=?, is_kino=?, checked_at=?, next_check=?, fails=0, err=NULL, closed=0
      WHERE username=?`,
     info.title, (info.about || "").slice(0, 500), info.subs, region, texts.length ? langOf(texts.slice(-20)) : null,
     job.isJob, job.score, job.sample, m.posts_7d, m.ppd, m.avg_views, m.engagement, m.last_post_at,
-    haramCount(texts.slice(-30)), original, admin, isSvc, t, next, u);
+    haramCount(texts.slice(-30)), original, admin, isSvc, isKino, t, next, u);
   return { ok: true, isJob: job.isJob, isSvc };
 }
 
@@ -188,7 +196,8 @@ export async function measureChannel(app, row) {
  */
 export async function verifyRefs(app, limit = 10) {
   const { db, bot } = app;
-  const rows = await db.all("SELECT username, src FROM refs WHERE kind='pending' ORDER BY at LIMIT ?", limit);
+  // kino bot tavsifidan kelganlar birinchi (zanjir navbati minglab bo'lishi mumkin)
+  const rows = await db.all("SELECT username, src FROM refs WHERE kind='pending' ORDER BY src IS NULL, at LIMIT ?", limit);
   const out = { checked: 0, channels: 0 };
   for (const { username, src } of rows) {
     let kind = "other";

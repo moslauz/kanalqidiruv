@@ -99,7 +99,8 @@ test("faollik hisoblash: juda faol kanalda 7 kun ko'rilmasa ham kunlik son to'g'
 
 /** Soxta Telegram profil (MT). */
 class FakeMT {
-  constructor() { this.ready = true; this.calls = []; this.error = null; this.result = []; }
+  constructor() { this.ready = true; this.calls = []; this.error = null; this.result = []; this.bots = {}; }
+  async botInfo(u) { this.calls.push(["botinfo", u]); if (this.error) throw this.error; return this.bots[u] || { about: "", description: "" }; }
   async op(name, arg) { this.calls.push([name, arg]); if (this.error) throw this.error; return this.result; }
   search(q) { return this.op("search", q); }
   recommendations(u) { return this.op("recs", u); }
@@ -532,7 +533,8 @@ test("xizmatlar qidiruvi: kalit so'zlar, heshteglar va o'xshash xizmat kanallari
   assert.ok(await app.db.one("SELECT 1 FROM keywords WHERE kind='xizmat' AND q='jonli obunachi'"));
   const { nextOp } = await import("../src/discover.js");
   await app.db.run("UPDATE keywords SET last_run=?", now());
-  assert.deepEqual(await nextOp(app.db, 7), { op: "hashtag", arg: "odamqoshish" });
+  assert.deepEqual(await nextOp(app.db, 23), { op: "hashtag", arg: "odamqoshish" });
+  assert.deepEqual(await nextOp(app.db, 7), { op: "hashtag", arg: "vakansiya" });
   await app.db.addCandidates(["svc_kanal"], "qidiruv");
   await app.db.run("UPDATE channels SET is_svc=1, subs=100 WHERE username='svc_kanal'");
   assert.deepEqual(await nextOp(app.db, 6), { op: "recs", arg: "svc_kanal" });
@@ -678,4 +680,48 @@ test("kino kanal o'z botini ko'rsatadi; botni qo'lda yuborish ham mumkin", async
   assert.match(tg.last().text, /1 ta bot qabul qilindi/);
   assert.ok(await app.db.one("SELECT 1 FROM bots WHERE username='world_kino_bot'"));
   assert.equal(await app.db.one("SELECT 1 FROM channels WHERE username='world_kino_bot'"), null);
+});
+
+test("tezlik: kino/xizmat so'zlari har 2-amalda navbatma-navbat, kino kanallar tavsiyasi, botning to'liq tavsifi", async () => {
+  const { app, tg } = await setup();
+  const { nextOp } = await import("../src/discover.js");
+  const kinds = [];
+  for (let c = 0; c < 6; c += 2) {
+    const op = await nextOp(app.db, c);
+    kinds.push((await app.db.one("SELECT kind FROM keywords WHERE q=?", op.arg)).kind);
+    await app.db.run("UPDATE keywords SET last_run=? WHERE q=?", now(), op.arg);
+  }
+  assert.deepEqual(kinds, ["kino", "xizmat", "kino"]);
+  assert.equal(app.db.get("mt_interval_sec"), 60);
+  // kino kanal o'lchanadi → belgilanadi → o'xshash kanallar so'raladi
+  await app.db.addCandidates(["uzbek_kino_hd"], "qidiruv");
+  await app.db.run("UPDATE channels SET is_kino=1, subs=900 WHERE username='uzbek_kino_hd'");
+  assert.deepEqual(await nextOp(app.db, 3), { op: "recs", arg: "uzbek_kino_hd" });
+  // t.me da tavsifi bo'sh bot — profil orqali to'liq tavsif
+  await app.db.addBots(["bosh_kino_bot"], "qidiruv");
+  await app.db.run("UPDATE bots SET checked_at=?, refs=0", now());
+  assert.deepEqual(await nextOp(app.db, 5), { op: "botinfo", arg: "bosh_kino_bot" });
+  const mt = new FakeMT();
+  app.mt = mt;
+  mt.bots.bosh_kino_bot = { about: "", description: "Kinolar kodi bilan.\nKanalimiz: t.me/bosh_kino_kanal\nReklama: @bosh_admin" };
+  await app.db.set("admin_id", 7);
+  await app.db.set("mt_ops", 4);
+  const r = await discoverStep(app);
+  assert.deepEqual([r.op, r.refs], ["botinfo", 2]);
+  assert.ok((await app.db.one("SELECT full_at FROM bots WHERE username='bosh_kino_bot'")).full_at > 0);
+  // kino bot havolalari zanjir navbatidan oldin tekshiriladi
+  await app.db.addRefs(Array.from({ length: 30 }, (_, i) => "zanjir_kanal" + i));
+  await app.db.run("UPDATE refs SET at=0 WHERE src IS NULL");
+  tg.channels.add("bosh_kino_kanal");
+  await verifyRefs(app, 2);
+  assert.equal((await app.db.one("SELECT source FROM channels WHERE username='bosh_kino_kanal'")).source, "kinobot");
+});
+
+test("holat oynasida kino botlar va xizmatlar soni", async () => {
+  const { app, tg } = await setup();
+  await app.db.set("admin_id", 7);
+  await app.db.addBots(["a_kino_bot", "b_kino_bot"], "qidiruv");
+  await handleUpdate(app, cbq(7, "h"));
+  assert.match(tg.last().text, /kino botlar: 2 \(tavsifi o'qilgan: 0\)/);
+  assert.match(tg.last().text, /Kino so'zlari: 0 \/ 73/);
 });
