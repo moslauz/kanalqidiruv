@@ -141,8 +141,7 @@ export async function pullStatuses(app, id, tabs) {
   const byLabel = new Map(Object.entries(STATUSES).map(([code, label]) => [label.toLowerCase(), code]));
   for (const code of Object.keys(STATUSES)) byLabel.set(code, code);
   const lastSync = Number(app.db.get("sheet_synced") || 0);
-  const cur = new Map((await app.db.all("SELECT username, status, status_at FROM channels")).map((r) => [r.username.toLowerCase(), r]));
-  const stmts = [];
+  const seen = new Map();
   for (const vr of d.valueRanges || []) {
     const rows = vr.values || [];
     if (!rows.length) continue;
@@ -152,12 +151,22 @@ export async function pullStatuses(app, id, tabs) {
     for (const r of rows.slice(1)) {
       const m = /t\.me\/(\w+)/i.exec(String(r[hi] || ""));
       const code = byLabel.get(String(r[si] || "").trim().toLowerCase());
-      if (!m || !code) continue;
-      const c = cur.get(m[1].toLowerCase());
-      // botda keyinroq o'zgartirilgan bo'lsa — bot ustun
-      if (!c || c.status === code || (c.status_at || 0) > lastSync) continue;
-      stmts.push(["UPDATE channels SET status=?, status_at=? WHERE username=?", code, now(), c.username]);
+      if (m && code) seen.set(m[1], code);
     }
+  }
+  // faqat jadvaldagi kanallar asosiy kalit bo'yicha o'qiladi (butun jadval emas)
+  const names = [...seen.keys()];
+  const cur = new Map();
+  for (let i = 0; i < names.length; i += 90) {
+    const part = names.slice(i, i + 90);
+    for (const r of await app.db.all(`SELECT username, status, status_at FROM channels WHERE username IN (${part.map(() => "?").join(",")})`, ...part)) cur.set(r.username, r);
+  }
+  const stmts = [];
+  for (const [name, code] of seen) {
+    const c = cur.get(name);
+    // botda keyinroq o'zgartirilgan bo'lsa — bot ustun
+    if (!c || c.status === code || (c.status_at || 0) > lastSync) continue;
+    stmts.push(["UPDATE channels SET status=?, status_at=? WHERE username=?", code, now(), c.username]);
   }
   await app.db.batch(stmts);
   return stmts.length;
@@ -203,7 +212,10 @@ export async function sheetStep(app) {
   const every = (Number(app.db.get("sheet_sync_min")) || 60) * 60;
   const last = Number(app.db.get("sheet_synced") || 0);
   const errAt = app.db.get("g_error")?.at || 0;
-  if (now() - last < every || now() - errAt < 600) return { skipped: "vaqti emas" };
+  // sheet_try: urinish (hatto ish yarim yo'lda uzilsa ham) 30 daqiqadan tez takrorlanmaydi
+  const tried = Number(app.db.get("sheet_try") || 0);
+  if (now() - last < every || now() - errAt < 600 || now() - tried < Math.min(every, 1800)) return { skipped: "vaqti emas" };
+  await app.db.set("sheet_try", now());
   return syncSheet(app);
 }
 

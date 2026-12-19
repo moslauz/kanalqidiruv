@@ -12,7 +12,7 @@ import { Bot, kb } from "./tg.js";
 import { markProgress, watchStep } from "./watch.js";
 import { now } from "./util.js";
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
   const db = new DB(env.DB);

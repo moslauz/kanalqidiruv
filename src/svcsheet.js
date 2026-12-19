@@ -206,7 +206,9 @@ export async function svcSheetStep(app) {
   const { db } = app;
   if (!db.get("g_refresh")) return { skipped: "Google ulanmagan" };
   const every = (Number(db.get("sheet_sync_min")) || 60) * 60;
-  if (now() - Number(db.get("svc_sheet_synced") || 0) < every || now() - (db.get("svc_error")?.at || 0) < 600) return { skipped: "vaqti emas" };
+  if (now() - Number(db.get("svc_sheet_synced") || 0) < every || now() - (db.get("svc_error")?.at || 0) < 600
+    || now() - Number(db.get("svc_sheet_try") || 0) < Math.min(every, 1800)) return { skipped: "vaqti emas" };
   if (!db.get("svc_sheet_id") && !(await db.one("SELECT 1 AS x FROM channels WHERE is_svc=1 LIMIT 1"))) return { skipped: "xizmat hali topilmadi" };
+  await db.set("svc_sheet_try", now());
   return syncSvcSheet(app);
 }

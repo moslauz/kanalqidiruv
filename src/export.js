@@ -52,8 +52,8 @@ export async function regionRows(db, slug, growth = null) {
 export async function summaryRows(db) {
   const per = await db.all(`SELECT region, COUNT(*) AS n, SUM(CASE WHEN ppd>=1 THEN 1 ELSE 0 END) AS active, SUM(COALESCE(ppd,0)) AS ppd
     FROM channels WHERE is_job=1 AND closed=0 GROUP BY region`);
-  const top = await db.all(`SELECT region, username, title, ppd FROM channels c WHERE is_job=1 AND closed=0
-    AND ppd=(SELECT MAX(ppd) FROM channels c2 WHERE c2.is_job=1 AND c2.closed=0 AND c2.region=c.region)`);
+  // SQLite: MAX() bilan guruhlashda boshqa ustunlar aynan o'sha (eng katta ppd li) qatordan olinadi
+  const top = await db.all("SELECT region, username, title, MAX(ppd) AS ppd FROM channels WHERE is_job=1 AND closed=0 AND ppd IS NOT NULL GROUP BY region");
   const by = Object.fromEntries(per.map((r) => [r.region, r]));
   const topBy = {};
   for (const r of top) topBy[r.region] ||= r;

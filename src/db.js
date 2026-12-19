@@ -80,7 +80,14 @@ export class DB {
     for (const sql of ["ALTER TABLE channels ADD COLUMN status_at INTEGER", "ALTER TABLE channels ADD COLUMN in_source INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE channels ADD COLUMN is_svc INTEGER NOT NULL DEFAULT 0", "ALTER TABLE channels ADD COLUMN svc_status TEXT NOT NULL DEFAULT 'yangi'",
       "ALTER TABLE channels ADD COLUMN svc_status_at INTEGER", "ALTER TABLE refs ADD COLUMN src TEXT",
-      "ALTER TABLE bots ADD COLUMN full_at INTEGER", "ALTER TABLE channels ADD COLUMN is_kino INTEGER NOT NULL DEFAULT 0"]) {
+      "ALTER TABLE bots ADD COLUMN full_at INTEGER", "ALTER TABLE channels ADD COLUMN is_kino INTEGER NOT NULL DEFAULT 0",
+      // D1 bepul limiti (kuniga 5 mln o'qilgan qator) uchun: tez-tez ishlaydigan so'rovlar butun jadvalni o'qimasin
+      "CREATE INDEX IF NOT EXISTS kw_run ON keywords(last_run)",
+      "CREATE INDEX IF NOT EXISTS ch_svc ON channels(is_svc)",
+      "CREATE INDEX IF NOT EXISTS ch_insrc ON channels(in_source)",
+      "CREATE INDEX IF NOT EXISTS ch_recs_ks ON channels(recs_at) WHERE (is_kino=1 OR is_svc=1) AND closed=0",
+      "CREATE INDEX IF NOT EXISTS ch_recs_job ON channels(recs_at) WHERE is_job=1 AND region IS NOT NULL AND region<>'noma' AND closed=0",
+      "CREATE INDEX IF NOT EXISTS refs_pending ON refs(kind, at)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
   }

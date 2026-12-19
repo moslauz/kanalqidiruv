@@ -334,6 +334,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   // har soatda: vaqti kelmagan — o'tkaziladi; kelganda yangilanadi
   assert.equal((await sheetStep(app2)).skipped, "vaqti emas");
   await app2.db.set("sheet_synced", now() - 3601);
+  await app2.db.set("sheet_try", 0);
   // xodim jadvalda «Holat» ni o'zgartirgan — bazaga o'tadi
   g.sheetValues = [{ values: [["№", "Kanal", "Havola", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "x", "Holat"], ["1", "Toshkent ish", "https://t.me/toshkent_ish", "", "", "", "", "", "", "", "", "", "", "", "Kelishildi"]] }];
   const r1 = await sheetStep(app2);
@@ -343,6 +344,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   // botda keyinroq o'zgartirilsa — jadvaldagi eski qiymat ustidan yozmaydi
   await app2.db.run("UPDATE channels SET status='rad', status_at=? WHERE username='toshkent_ish'", now() + 5);
   await app2.db.set("sheet_synced", now() - 3601);
+  await app2.db.set("sheet_try", 0);
   assert.equal((await sheetStep(app2)).pulled, 0);
   assert.equal((await app2.db.one("SELECT status FROM channels WHERE username='toshkent_ish'")).status, "rad");
   g.sheetValues = [];
@@ -350,6 +352,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   // eski jadvalda «Shartnoma» varag'i yo'q — qo'shiladi
   g.titles = create0().sheets.map((x) => x.properties.title).filter((t) => t !== "Shartnoma");
   await app2.db.set("sheet_synced", 0);
+  await app2.db.set("sheet_try", 0);
   await sheetStep(app2);
   const add = g.calls.filter((c) => c[1] === "S1:batchUpdate").pop()[2].requests.filter((r) => r.addSheet);
   assert.deepEqual(add.map((r) => r.addSheet.properties.title), ["Shartnoma"]);
@@ -357,6 +360,7 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   await app2.db.set("sheet_fmt", 1);
   g.titles = null;
   await app2.db.set("sheet_synced", 0);
+  await app2.db.set("sheet_try", 0);
   await sheetStep(app2);
   const fmt = g.calls.filter((c) => c[1] === "S1:batchUpdate").pop()[2].requests;
   assert.equal(fmt.filter((r) => r.setDataValidation).length, 17);
@@ -366,12 +370,14 @@ test("Google Sheets: botdan ulash, jadval yaratish, yangilash va uzilish", async
   // jadval o'chirilgan bo'lsa — yangisi yaratiladi
   g.missing = true;
   await app2.db.set("sheet_synced", 0);
+  await app2.db.set("sheet_try", 0);
   assert.ok((await sheetStep(app2)).created);
 
   // ruxsat bekor qilingan
   g.refreshOk = false;
   await app2.db.set("g_access", null);
   await app2.db.set("sheet_synced", 0);
+  await app2.db.set("sheet_try", 0);
   await assert.rejects(sheetStep(app2));
   assert.equal(app2.db.get("g_refresh"), null);
   assert.ok(tg.sent(7).some((m) => /Google uzildi/.test(m.body.text)));
