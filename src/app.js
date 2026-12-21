@@ -10,10 +10,11 @@ import { svcSheetStep } from "./svcsheet.js";
 import { ordersStep, ownStep } from "./orders.js";
 import { Bot, kb } from "./tg.js";
 import { markProgress, watchStep } from "./watch.js";
+import { weeklyCompetitors } from "./insights.js";
 import { now } from "./util.js";
 import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null, cacheMs = 0 } = {}) {
   const db = new DB(env.DB, { cacheMs });
@@ -94,6 +95,7 @@ export async function step(app, n = 0) {
   if (slow) { try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); } }
   try { res.digest = await svcDigest(app); } catch (e) { res.errors.push("xizmatlar xabari: " + (e.message || e)); }
   try { res.orders = await ordersStep(app, 2); } catch (e) { res.errors.push("sinov buyurtmalar: " + (e.message || e)); }
+  if (n % 20 === 7) { try { res.comp = await weeklyCompetitors(app); } catch (e) { res.errors.push("raqiblar: " + (e.message || e)); } }
   if (n % 10 === 3) { try { res.own = await ownStep(app, 1); } catch (e) { res.errors.push("o'z kanallar: " + (e.message || e)); } }
   try { await markProgress(app, res); res.watch = await watchStep(app); } catch (e) { res.errors.push("kuzatuvchi: " + (e.message || e)); }
   if (n % 2880 === 5) {

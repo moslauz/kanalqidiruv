@@ -17,6 +17,11 @@ viloyatlar kesimida yozadi. Butunlay Cloudflare'ning bepul tarifida, 24/7 ishlay
 - **Jadval**: har viloyat — alohida varaq (`=IMPORTDATA(...)`), "Umumiy" — xulosa. Google taxminan soatda bir yangilaydi.
 - **Bot**: holat, jadval havolasi, profilni ulash, kanal qo'shish, kanal kartasi (holat: yozish kerak / kelishildi …), kalit so'zlar.
 
+### Tahlillar
+
+- **📈 Raqib kanallar** (menyuda; har dushanba 10:00 da avtomatik): har viloyatda bizning o'rnimiz va oldingi kanal bilan farq, 7 kunda eng tez o'sganlar, g'ayritabiiy tez o'sganlar (haftasiga 20%+ yoki bir kunda 10%+ — odam qo'shish xizmatidan foydalangan bo'lishi mumkin), eng katta raqiblar. Viloyatlar bizdaishdan keladi.
+- **🏆 Narx reytingi:** 1000 ta jonli obunachi narxi va ishonch balli (0–100). Ball quyidagilardan chiqadi: holat, sinov buyurtma natijasi, narx qancha vaqtdan beri turgani, kanal kattaligi, ogohlantirishlar, «firibgar» xizmat bilan bir xil admin, bozordan 60%+ arzonlik. Avval ishonchlilar chiqadi, ular ichida narx × ishonch bo'yicha. Xizmatlar jadvalida «Ishonch» va «Nega» ustunlari bor.
+
 ### Baza (D1) limiti
 
 Bot o'z o'qishlarini sanaydi (`usage` jadvali). Kunlik ulushi 1 mln (`db_budget`).

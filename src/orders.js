@@ -19,8 +19,9 @@ export async function saveOwn(db, list) {
     const u = cleanUser(c?.username);
     if (!/^[a-z]\w{3,31}$/.test(u)) continue;
     const subs = Number.isFinite(Number(c.subs)) && c.subs != null ? Math.round(Number(c.subs)) : null;
-    stmts.push(["INSERT INTO own(username, title, subs, at) VALUES(?,?,?,?) ON CONFLICT(username) DO UPDATE SET title=excluded.title, subs=COALESCE(excluded.subs, own.subs), at=excluded.at",
-      u, String(c.title || "").slice(0, 120), subs, now()]);
+    const region = /^[a-z_]{3,20}$/.test(String(c.region || "")) ? c.region : null;
+    stmts.push(["INSERT INTO own(username, title, subs, at, region) VALUES(?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET title=excluded.title, subs=COALESCE(excluded.subs, own.subs), at=excluded.at, region=COALESCE(excluded.region, own.region)",
+      u, String(c.title || "").slice(0, 120), subs, now(), region]);
     if (subs != null) stmts.push(["INSERT INTO own_subs(username, day, subs) VALUES(?,?,?) ON CONFLICT(username, day) DO UPDATE SET subs=excluded.subs", u, day, subs]);
   }
   await db.batch(stmts);

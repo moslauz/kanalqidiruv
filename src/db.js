@@ -110,7 +110,9 @@ export class DB {
       "CREATE INDEX IF NOT EXISTS ch_insrc ON channels(in_source)",
       "CREATE INDEX IF NOT EXISTS ch_recs_ks ON channels(recs_at) WHERE (is_kino=1 OR is_svc=1) AND closed=0",
       "CREATE INDEX IF NOT EXISTS ch_recs_job ON channels(recs_at) WHERE is_job=1 AND region IS NOT NULL AND region<>'noma' AND closed=0",
-      "CREATE INDEX IF NOT EXISTS refs_pending ON refs(kind, at)"]) {
+      "CREATE INDEX IF NOT EXISTS refs_pending ON refs(kind, at)",
+      "ALTER TABLE own ADD COLUMN region TEXT",
+      "CREATE INDEX IF NOT EXISTS subs_day ON subs_hist(day)"]) {
       try { await this.d1.prepare(sql).run(); } catch { /* ustun allaqachon bor */ }
     }
   }

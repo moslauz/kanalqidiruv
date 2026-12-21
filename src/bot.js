@@ -8,6 +8,7 @@ import { fmtMoney, parseOffer, saveOffers, SVC_STATUSES } from "./offers.js";
 import { REGIONS, TABS, rname } from "./regions.js";
 import { adminGroups, cleanUser, createOrder, DEFAULT_SVC_MSG, ORDER_DAYS, orderResult, resultLine, svcMessage, verdict } from "./orders.js";
 import { latestOffers, syncSvcSheet } from "./svcsheet.js";
+import { competitorReport, priceRanking } from "./insights.js";
 import { kb } from "./tg.js";
 import { DAY, esc, fmtDate, fmtNum, now } from "./util.js";
 
@@ -18,7 +19,8 @@ function mainKb(db) {
     [["📊 Holat", "h"], ["📄 Jadval", "sh"]],
     [["🔑 Profil", "pf"], ["🔤 Kalit so'zlar", "kw"]],
     [["➕ Kanal qo'shish", "add"], ["🔎 Kanal kartasi", "card"]],
-    [["💰 Odam qo'shish narxlari", "sv"]],
+    [["💰 Odam qo'shish narxlari", "sv"], ["🏆 Narx reytingi", "svr"]],
+    [["📈 Raqib kanallar", "cmp"]],
     [[db.get("paused") ? "▶️ Davom ettirish" : "⏸ To'xtatish", "pause"]],
   ]);
 }
@@ -135,6 +137,16 @@ async function onCallback(ctx, data) {
     case "offerd": await ctx.db.set("offer_text", null); return sheetView(ctx, "♻️ Standart taklif matni tiklandi. Jadvalda keyingi yangilanishda chiqadi.");
     case "pause": await ctx.db.set("paused", !ctx.db.get("paused")); return menu(ctx);
     case "sv": return svcView(ctx);
+    case "svr": {
+      const r = await priceRanking(ctx.db);
+      return ctx.show(r.text, kb([[["💰 Barcha narxlar", "sv"], ["🧪 Sinov buyurtmalar", "ol"]], [["⬅️ Orqaga", "m"]]]));
+    }
+    case "cmp": {
+      const t = await competitorReport(ctx.db);
+      return ctx.show(t || "📈 Hali yetarli ma'lumot yo'q — ish kanallari o'lchanib bo'lgach (bir necha kun) hisobot chiqadi.",
+        kb([[[`📬 Dushanba hisoboti: ${ctx.db.get("comp_report") === false ? "❌" : "✅"}`, "cmpt"]], [["⬅️ Orqaga", "m"]]]));
+    }
+    case "cmpt": await ctx.db.set("comp_report", ctx.db.get("comp_report") === false); return onCallback(ctx, "cmp");
     case "svs": {
       if (!ctx.db.get("g_refresh")) return svcView(ctx, "Avval «📄 Jadval» bo'limida Google'ni ulang.");
       try {

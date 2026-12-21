@@ -3,6 +3,7 @@ import { api, GError } from "./gsheets.js";
 import { fmtMoney, isOld, SVC_STATUSES } from "./offers.js";
 import { adminGroups, growthRows, lastResults, orderRows, svcMessage } from "./orders.js";
 import { DAY, fmtDate, now } from "./util.js";
+import { trustOf } from "./insights.js";
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const txt = (s) => String(s ?? "").replace(/^[=+]+/, "").replace(/\r?\n/g, " ");
@@ -10,7 +11,7 @@ const q = (title) => `'${title.replace(/'/g, "''")}'`;
 
 export const SUBS_HEADER = ["№", "Xizmat", "Havola", "Admin / aloqa", "Usul", "Kanal turi", "1000 ta odam narxi (so'm)", "Barcha narxlar",
   "Eng kam buyurtma", "Tezlik", "Shartlar", "Ogohlantirish", "Narx posti", "Post sanasi", "Topilgan", "Holat",
-  "Sinov natijasi", "Shu adminning boshqa xizmatlari", "Adminga xabar (nusxa olib yuboring)"];
+  "Sinov natijasi", "Shu adminning boshqa xizmatlari", "Adminga xabar (nusxa olib yuboring)", "Ishonch (0–100)", "Nega"];
 export const GUIDE_ROWS = [
   ["Qo'llanma"],
   ["Bu jadvalni «Kanal qidiruv» boti o'zi to'ldiradi: Telegram'dan kanalga jonli odam qo'shuvchi xizmatlarni (asosan kino bot adminlari) topadi va narx postlarini o'qiydi."],
@@ -58,7 +59,11 @@ export async function subsRows(db) {
   const list = await latestOffers(db, "subs");
   const groups = await adminGroups(db);
   const results = await lastResults(db);
+  const prices = list.map((o) => o.price).filter((p) => p > 0).sort((a, b) => a - b);
+  const median = prices[Math.floor(prices.length / 2)] || 0;
+  const ords = await db.all("SELECT * FROM orders ORDER BY at DESC");
   return [SUBS_HEADER, ...list.map((o, i) => {
+    const tr = trustOf(o, { median, orders: ords.filter((x) => x.svc === o.username), group: groups.get(o.username) });
     const g = groups.get(o.username);
     const w = [warn(o), g?.firib.length ? `shu adminning ${g.firib.map((x) => "@" + x).join(", ")} xizmati «Firibgar»` : ""].filter(Boolean).join("; ");
     return [
@@ -66,6 +71,7 @@ export async function subsRows(db) {
       Math.round(o.price), txt(o.tiers), o.min_qty || "", txt(o.speed), txt(o.conditions), txt(w), postUrl(o),
       fmtDate(o.post_date), fmtDate(o.first_seen), SVC_STATUSES[o.svc_status] || SVC_STATUSES.yangi,
       txt(results.get(o.username) || ""), g ? g.siblings.map((x) => "@" + x).join(", ") : "", svcMessage(db, o).replace(/^[=+]+/, ""),
+      tr.score, txt(tr.why.join("; ")),
     ];
   })];
 }
