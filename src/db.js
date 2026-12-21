@@ -1,5 +1,6 @@
 // D1 baza: jadvallar va sozlamalar.
 import { now } from "./util.js";
+import { utcDay } from "./usage.js";
 
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
@@ -40,6 +41,8 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, svc TEXT NOT NULL, target TEXT NOT NULL, qty INTEGER, paid REAL,
     at INTEGER NOT NULL, base INTEGER, cur INTEGER, peak INTEGER, checked_at INTEGER NOT NULL DEFAULT 0, done_at INTEGER, verdict TEXT, note TEXT)`,
   `CREATE INDEX IF NOT EXISTS orders_open ON orders(done_at, checked_at)`,
+  // kunlik D1 o'qishlari (o'zimiz sanaymiz)
+  `CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, reads INTEGER NOT NULL DEFAULT 0)`,
 ];
 
 export const DEFAULTS = {
@@ -59,20 +62,40 @@ export const DEFAULTS = {
   hashtags: ["vakansiya", "vakansiyalar", "ish", "ishbor", "ish_bor", "ishelonlari", "rabota", "работа", "вакансия", "вакансии", "ishchi_kerak", "xodim_kerak"],
 };
 
+// Scheduler (Durable Object) ichida sozlamalar qisqa muddat xotirada saqlanadi.
+const CACHE = { settings: null, at: 0 };
+
 export class DB {
-  constructor(d1) {
+  /** cacheMs > 0 — sozlamalar shu muddat jarayon xotirasida saqlanadi (faqat Scheduler uchun). */
+  constructor(d1, { cacheMs = 0 } = {}) {
     this.d1 = d1;
     this.settings = null;
+    this.cacheMs = cacheMs;
+    this.reads = 0;
   }
 
-  async all(sql, ...p) { return (await this.d1.prepare(sql).bind(...p).all()).results || []; }
-  async one(sql, ...p) { return (await this.d1.prepare(sql).bind(...p).first()) ?? null; }
-  async run(sql, ...p) { return this.d1.prepare(sql).bind(...p).run(); }
+  count(r) {
+    this.reads += Number(r?.meta?.rows_read) || 0;
+    return r;
+  }
+  async all(sql, ...p) { return this.count(await this.d1.prepare(sql).bind(...p).all()).results || []; }
+  async one(sql, ...p) { return this.count(await this.d1.prepare(sql).bind(...p).all()).results?.[0] ?? null; }
+  async run(sql, ...p) { return this.count(await this.d1.prepare(sql).bind(...p).run()); }
   async batch(stmts) {
     for (let i = 0; i < stmts.length; i += 50) {
       const part = stmts.slice(i, i + 50);
-      if (part.length) await this.d1.batch(part.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)));
+      if (part.length) for (const r of (await this.d1.batch(part.map(([sql, ...p]) => this.d1.prepare(sql).bind(...p)))) || []) this.count(r);
     }
+  }
+
+  /** Shu ishga tushishdagi o'qishlarni kunlik hisobga qo'shadi; bugungi jami sonni qaytaradi. */
+  async flushUsage() {
+    const n = this.reads;
+    if (!n) return null;
+    this.reads = 0;
+    const r = await this.d1.prepare("INSERT INTO usage(day, reads) VALUES(?, ?) ON CONFLICT(day) DO UPDATE SET reads=reads+excluded.reads RETURNING reads")
+      .bind(utcDay(), n).all();
+    return Number(r.results?.[0]?.reads) || null;
   }
 
   async migrate() {
@@ -94,10 +117,16 @@ export class DB {
 
   async load() {
     if (this.settings) return;
+    if (this.cacheMs && CACHE.settings && Date.now() - CACHE.at < this.cacheMs) {
+      this.settings = CACHE.settings;
+      return;
+    }
+    const rows = await this.all("SELECT key, value FROM settings");
     this.settings = {};
-    for (const r of await this.all("SELECT key, value FROM settings")) {
+    for (const r of rows) {
       try { this.settings[r.key] = JSON.parse(r.value); } catch { /* buzilgan qiymat */ }
     }
+    if (this.cacheMs) Object.assign(CACHE, { settings: this.settings, at: Date.now() });
   }
   get(key) { return key in (this.settings || {}) ? this.settings[key] : DEFAULTS[key]; }
   async set(key, value) {
@@ -114,7 +143,7 @@ export class DB {
       const part = list.slice(i, i + 50);
       const res = await this.d1.batch(part.map((u) => this.d1.prepare(
         "INSERT OR IGNORE INTO channels(username, source, found_at, next_check) VALUES(?, ?, ?, 0)").bind(u, source, now())));
-      for (const r of res) added += r.meta?.changes || 0;
+      for (const r of res) { added += r.meta?.changes || 0; this.count(r); }
     }
     return added;
   }

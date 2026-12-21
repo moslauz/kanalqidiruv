@@ -5,7 +5,7 @@ class Stmt {
   constructor(db, sql) { this.db = db; this.sql = sql; this.params = []; }
   bind(...p) { this.params = p.map((v) => (v === undefined ? null : typeof v === "boolean" ? Number(v) : v)); return this; }
   prep() { return this.db.prepare(this.sql); }
-  async all() { return { results: this.prep().all(...this.params) }; }
+  async all() { const results = this.prep().all(...this.params); return { results, meta: { rows_read: results.length } }; }
   async first() { return this.prep().get(...this.params) ?? null; }
   async run() {
     const r = this.prep().run(...this.params);

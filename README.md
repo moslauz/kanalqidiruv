@@ -17,6 +17,16 @@ viloyatlar kesimida yozadi. Butunlay Cloudflare'ning bepul tarifida, 24/7 ishlay
 - **Jadval**: har viloyat — alohida varaq (`=IMPORTDATA(...)`), "Umumiy" — xulosa. Google taxminan soatda bir yangilaydi.
 - **Bot**: holat, jadval havolasi, profilni ulash, kanal qo'shish, kanal kartasi (holat: yozish kerak / kelishildi …), kalit so'zlar.
 
+### Baza (D1) limiti
+
+Bot o'z o'qishlarini sanaydi (`usage` jadvali). Kunlik ulushi 1 mln (`db_budget`).
+
+- 60% da adminga ogohlantirish yuboriladi.
+- 80% da tejamkor rejim yoqiladi: Telegram qidiruvi va botlar tekshiruvi to'xtaydi, o'lchash
+  sekinlashadi, jadvallar 10 daqiqada bir yangilanadi.
+- Limit tugasa, adminga bazasiz xabar boradi va bot 00:00 UTC (05:00 Toshkent) gacha kutadi.
+- `/api/usage` bizdaishning ertalabki hisobotiga kechagi o'qishlar sonini beradi.
+
 ## Tuzilishi
 
 | Fayl | Vazifasi |

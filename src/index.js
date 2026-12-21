@@ -4,6 +4,7 @@ import { handleUpdate } from "./bot.js";
 import { regionCsv, summaryCsv, TAB_SLUGS } from "./export.js";
 import { oauthCallback } from "./gsheets.js";
 import { sourcesApi } from "./sources.js";
+import { LIMIT_TEXT_ADMIN, budgetOf, isLimitErr, limitReply, utcDay } from "./usage.js";
 export { Scheduler } from "./scheduler.js";
 
 export async function webhookSecret(token) {
@@ -27,8 +28,16 @@ export default {
       if (!env.BOT_TOKEN || req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await webhookSecret(env.BOT_TOKEN)) return new Response("forbidden", { status: 403 });
       let update;
       try { update = await req.json(); } catch { return new Response("bad", { status: 400 }); }
-      const app = await makeApp(env);
-      try { await handleUpdate(app, update); } catch (e) { console.error("update", e); }
+      let app;
+      try {
+        app = await makeApp(env);
+        await handleUpdate(app, update);
+      } catch (e) {
+        console.error("update", e);
+        if (!app && !isLimitErr(e)) throw e;
+        if (isLimitErr(e)) ctx.waitUntil(limitReply(env.BOT_TOKEN, update, LIMIT_TEXT_ADMIN));
+      }
+      if (app) ctx.waitUntil(app.db.flushUsage().catch(() => {}));
       ctx.waitUntil(sched(env).fetch("https://do/kick").catch(() => {}));
       return new Response("ok");
     }
@@ -46,7 +55,18 @@ export default {
       if (!key || req.headers.get("X-Key") !== key) return new Response("forbidden", { status: 403 });
       let body = {};
       try { body = await req.json(); } catch { /* bo'sh */ }
-      return Response.json(await sourcesApi(app, body));
+      const out = await sourcesApi(app, body);
+      ctx.waitUntil(app.db.flushUsage().catch(() => {}));
+      return Response.json(out);
+    }
+    // bizdaish ertalabki hisoboti uchun: kunlik baza o'qishlari
+    if (url.pathname === "/api/usage" && req.method === "GET") {
+      const app = await makeApp(env);
+      const key = app.db.get("export_key");
+      if (!key || req.headers.get("X-Key") !== key) return new Response("forbidden", { status: 403 });
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("day") || "") ? url.searchParams.get("day") : utcDay();
+      const row = await app.db.one("SELECT reads FROM usage WHERE day=?", day);
+      return Response.json({ day, reads: row ? row.reads : null, budget: budgetOf(app.db) });
     }
     if (url.pathname === "/oauth/google" && req.method === "GET") return oauthCallback(await makeApp(env), url, (p) => ctx.waitUntil(p));
     if (url.pathname === "/") return new Response("Kanal qidiruv bot ishlayapti ✅", { headers: { "content-type": "text/plain; charset=utf-8" } });

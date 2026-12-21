@@ -11,12 +11,16 @@ import { ordersStep, ownStep } from "./orders.js";
 import { Bot, kb } from "./tg.js";
 import { markProgress, watchStep } from "./watch.js";
 import { now } from "./util.js";
+import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
-export async function makeApp(env, { fetchImpl = fetch, mtLib = null } = {}) {
-  const db = new DB(env.DB);
-  try { await db.load(); } catch { await db.migrate(); await db.load(); }
+export async function makeApp(env, { fetchImpl = fetch, mtLib = null, cacheMs = 0 } = {}) {
+  const db = new DB(env.DB, { cacheMs });
+  try { await db.load(); } catch (e) {
+    if (isLimitErr(e)) throw e;
+    await db.migrate(); await db.load();
+  }
   const bot = new Bot(env.BOT_TOKEN, fetchImpl);
   const app = { env, db, bot, fetch: (...a) => fetchImpl(...a), mt: new MT(db, mtLib) };
   app.notify = async (text) => {
@@ -72,12 +76,22 @@ export async function step(app, n = 0) {
   await ensureSetup(app);
   const res = { n, at: now(), errors: [] };
   if (app.db.get("paused")) return { ...res, paused: true };
-  try { res.measure = await measureStep(app, Number(app.db.get("measure_batch")) || 3); } catch (e) { res.errors.push("o'lchash: " + (e.message || e)); }
-  try { res.refs = await verifyRefs(app, 20); } catch (e) { res.errors.push("tekshirish: " + (e.message || e)); }
-  try { res.bots = await botStep(app, 2); } catch (e) { res.errors.push("botlar: " + (e.message || e)); }
-  try { res.discover = await discoverStep(app); } catch (e) { res.errors.push("qidiruv: " + (e.message || e)); }
-  try { res.sheet = await sheetStep(app); } catch (e) { res.errors.push("jadval: " + (e.message || e)); }
-  try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); }
+  // baza o'qishlari: 60% — ogohlantirish, 80% — tejamkor rejim (00:00 UTC da o'zi oddiy rejimga qaytadi)
+  const u = app.usage && app.usage.day === utcDay() ? app.usage.reads : 0;
+  const lvl = usageLevel(u, budgetOf(app.db));
+  if (lvl) {
+    res.lvl = lvl;
+    try { await usageWarn(app, u, lvl); } catch (e) { res.errors.push("limit: " + (e.message || e)); }
+  }
+  // tejamkor rejimda: o'lchash sekinlashadi, qidiruv va botlar to'xtaydi, jadvallar 10 daqiqada bir
+  const eco = lvl >= 2;
+  const slow = !eco || n % 20 === 0;
+  try { res.measure = await measureStep(app, eco ? 1 : Number(app.db.get("measure_batch")) || 3); } catch (e) { res.errors.push("o'lchash: " + (e.message || e)); }
+  if (slow) { try { res.refs = await verifyRefs(app, 20); } catch (e) { res.errors.push("tekshirish: " + (e.message || e)); } }
+  if (!eco) { try { res.bots = await botStep(app, 2); } catch (e) { res.errors.push("botlar: " + (e.message || e)); } }
+  if (!eco) { try { res.discover = await discoverStep(app); } catch (e) { res.errors.push("qidiruv: " + (e.message || e)); } }
+  if (slow) { try { res.sheet = await sheetStep(app); } catch (e) { res.errors.push("jadval: " + (e.message || e)); } }
+  if (slow) { try { res.svc = await svcSheetStep(app); } catch (e) { res.errors.push("xizmatlar jadvali: " + (e.message || e)); } }
   try { res.digest = await svcDigest(app); } catch (e) { res.errors.push("xizmatlar xabari: " + (e.message || e)); }
   try { res.orders = await ordersStep(app, 2); } catch (e) { res.errors.push("sinov buyurtmalar: " + (e.message || e)); }
   if (n % 10 === 3) { try { res.own = await ownStep(app, 1); } catch (e) { res.errors.push("o'z kanallar: " + (e.message || e)); } }
@@ -89,7 +103,22 @@ export async function step(app, n = 0) {
       await app.db.run("DELETE FROM post_keys WHERE ts<?", t - 30 * 86400);
       await app.db.run("DELETE FROM subs_hist WHERE day<?", Math.floor(t / 86400) - 40);
       await app.db.run("DELETE FROM fsm WHERE at<?", t - 86400);
+      await app.db.run("DELETE FROM usage WHERE day<?", utcDay(Date.now() - 40 * 86400_000));
     } catch (e) { res.errors.push("tozalash: " + (e.message || e)); }
   }
   return res;
+}
+
+/** Kuniga bir marta har bosqich uchun adminga xabar. */
+async function usageWarn(app, reads, lvl) {
+  const { db } = app;
+  const key = `${utcDay()}:${lvl}`;
+  if (String(db.get("usage_warned") || "") >= key) return;
+  await db.set("usage_warned", key);
+  const b = budgetOf(db);
+  const pct = Math.round((reads / b) * 100);
+  await app.notify(lvl >= 2
+    ? `🟠 <b>Kanal qidiruv: tejamkor rejim.</b> Bugun baza o'qishlari ${pct}% (${fmtK(reads)} / ${fmtK(b)}).\n`
+      + "Telegram qidiruvi va botlar tekshiruvi to'xtatildi, o'lchash sekinlashdi. Soat 05:00 da (Toshkent) o'zi oddiy rejimga qaytadi."
+    : `🟡 Kanal qidiruv: baza o'qishlari bugun ${pct}% (${fmtK(reads)} / ${fmtK(b)}). Kuzatib turibman.`);
 }
