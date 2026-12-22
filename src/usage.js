@@ -1,7 +1,7 @@
 // D1 kunlik o'qish limiti nazorati: o'z o'qishlarimizni sanash, tejamkor rejim, favqulodda holat.
 // Cloudflare bepul tarifida butun akkaunt uchun kuniga 5 mln qator o'qish; 00:00 UTC (Toshkent 05:00) da yangilanadi.
 
-export const LIMIT_RE = /daily row read limit|exceeded D1/i;
+export const LIMIT_RE = /daily row (read|write) limit|exceeded D1/i;
 export const isLimitErr = (e) => LIMIT_RE.test(String(e?.message || e || ""));
 
 export const utcDay = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);

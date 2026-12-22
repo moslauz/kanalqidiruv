@@ -42,11 +42,17 @@ export class Scheduler extends DurableObject {
       res = { n, at: now(), errors: [String(e.message || e)] };
     }
     try {
+      // hisob 4 qadamda bir yoziladi (yozish limitini tejash), oradagilar xotirada yig'iladi
       if (app) {
-        try {
-          const total = await app.db.flushUsage();
-          if (total) await st.put("usage", { day: utcDay(), reads: total });
-        } catch (e) { if (isLimitErr(e)) fatal ||= e; }
+        this.carry = (this.carry || 0) + app.db.reads;
+        if (n % 4 === 0) {
+          app.db.reads = this.carry;
+          this.carry = 0;
+          try {
+            const total = await app.db.flushUsage();
+            if (total) await st.put("usage", { day: utcDay(), reads: total });
+          } catch (e) { if (isLimitErr(e)) fatal ||= e; }
+        }
       }
       await this.limitGuard(app, res, fatal);
     } finally {
