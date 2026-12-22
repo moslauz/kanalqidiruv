@@ -19,10 +19,11 @@ export async function eligibleSources(db, t = now()) {
 export async function sourcesApi(app, body) {
   const { db } = app;
   const mine = [...new Set((Array.isArray(body?.sources) ? body.sources : []).map((u) => String(u).toLowerCase().replace(/^@/, "")).filter((u) => /^\w{4,32}$/.test(u)))];
+  // username'lar bazada doim kichik harfda — PK bo'yicha qidiriladi (butun jadval o'qilmaydi)
   const stmts = [["UPDATE channels SET in_source=0 WHERE in_source=1"]];
   for (let i = 0; i < mine.length; i += 80) {
     const part = mine.slice(i, i + 80);
-    stmts.push([`UPDATE channels SET in_source=1 WHERE lower(username) IN (${part.map(() => "?").join(",")})`, ...part]);
+    stmts.push([`UPDATE channels SET in_source=1 WHERE username IN (${part.map(() => "?").join(",")})`, ...part]);
   }
   await db.batch(stmts);
   if (Array.isArray(body?.own)) await saveOwn(db, body.own);

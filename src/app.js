@@ -14,7 +14,7 @@ import { weeklyCompetitors } from "./insights.js";
 import { now } from "./util.js";
 import { budgetOf, fmtK, isLimitErr, usageLevel, utcDay } from "./usage.js";
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export async function makeApp(env, { fetchImpl = fetch, mtLib = null, cacheMs = 0 } = {}) {
   const db = new DB(env.DB, { cacheMs });
